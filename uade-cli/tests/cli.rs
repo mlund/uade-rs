@@ -111,6 +111,53 @@ fn players_lists_the_player_files() -> std::io::Result<()> {
     std::fs::remove_dir_all(root)
 }
 
+#[test]
+fn panning_out_of_range_is_refused() -> std::io::Result<()> {
+    let root = stand_in_uade("panning")?;
+    let output = uade_rs(&root, &["render", "x.ahx", "-o", "x.wav", "--panning", "3"])?;
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("from 0 to 2"),
+        "{}",
+        stderr(&output)
+    );
+    std::fs::remove_dir_all(root)
+}
+
+/// The first second of the reference song, rendered with `options`.
+#[cfg(feature = "bundled-players")]
+fn render_reference(name: &str, options: &[&str]) -> std::io::Result<Vec<u8>> {
+    let out = scratch(name)?.join("out.wav");
+    let song = Path::new(env!("CARGO_MANIFEST_DIR")).join("../songs/AHX.Cruisin");
+    let output = Command::new(env!("CARGO_BIN_EXE_uade-rs"))
+        .env_remove("UADE_DIR")
+        .arg("render")
+        .arg(&song)
+        .arg("-o")
+        .arg(&out)
+        .args(["--seconds", "1"])
+        .args(options)
+        .output()?;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let wav = std::fs::read(&out)?;
+    std::fs::remove_file(out)?;
+    Ok(wav)
+}
+
+// The flags reach the song: each choice sounds different.
+#[cfg(feature = "bundled-players")]
+#[test]
+fn filter_and_panning_flags_change_the_sound() -> std::io::Result<()> {
+    let default = render_reference("default", &[])?;
+    let raw = render_reference("raw", &["--filter", "off", "--panning", "0"])?;
+    let a1200 = render_reference("a1200", &["--filter", "a1200"])?;
+    let explicit = render_reference("explicit", &["--filter", "a500", "--panning", "0.7"])?;
+    assert_ne!(default, raw);
+    assert_ne!(default, a1200);
+    assert_eq!(default, explicit);
+    Ok(())
+}
+
 // The command-line counterpart of UADE's smoke test: the reference song,
 // detected by content and played by the bundled player from its first note.
 #[cfg(feature = "bundled-players")]

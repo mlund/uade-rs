@@ -319,6 +319,11 @@ impl Board {
         Ok(())
     }
 
+    /// Whether the guest has the LED (audio) filter switched on.
+    pub(crate) fn led_filter_on(&self) -> bool {
+        self.chipset.cias.led_filter_on()
+    }
+
     /// The 68k interrupt priority level Paula is asserting.
     pub(crate) fn interrupt_level(&self) -> u8 {
         self.chipset.paula.compute_ipl()
@@ -439,8 +444,11 @@ impl Board {
 impl AddressBus for Board {
     /// The RESET instruction. UADE resets every chip, beam and CIA
     /// time of day included, so the chipset restarts as at power-on.
+    /// The LED filter stays as it was: UADE's CIA reset leaves it alone.
     fn reset_devices(&mut self) {
+        let led_filter_on = self.led_filter_on();
         self.reset_chipset();
+        self.chipset.cias.set_led_filter_on(led_filter_on);
     }
 
     fn read_byte(&mut self, address: u32) -> u8 {

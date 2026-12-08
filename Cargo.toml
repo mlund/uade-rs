@@ -47,7 +47,10 @@ missing_panics_doc = "warn"
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
 
-# The real-player tests emulate ~20 s of Amiga time; an unoptimised CPU
-# core makes that half a minute. Optimise dependencies only.
+# The real-player tests emulate ~20 s of Amiga time, too slow unoptimised.
+# Our own code at opt-level 1 still debugs well.
+[profile.dev]
+opt-level = 1
+
 [profile.dev.package."*"]
 opt-level = 3

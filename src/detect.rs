@@ -5,7 +5,7 @@
 
 mod magic;
 
-use crate::SongOptions;
+use crate::{Filter, Panning, SongOptions};
 use magic::Magic;
 
 /// UADE ignores name parts this long or longer.
@@ -41,7 +41,13 @@ pub enum PlayerSetting {
     Ntsc,
     /// `epopt=...`: an option the player asks for itself.
     PlayerOption(String),
-    /// Anything else (filter, panning, ...), not used here.
+    /// `a500`, `a1200` or `no_filter`: the output filter to use.
+    Filter(Filter),
+    /// `panning=x`: how far to mix the sides.
+    Panning(Panning),
+    /// `no_panning`: hard stereo, unless `panning=` is also given.
+    NoPanning,
+    /// Anything else, not used here.
     Other(String),
 }
 
@@ -49,6 +55,16 @@ impl PlayerSetting {
     fn parse(word: &str) -> Self {
         if let Some(option) = strip_prefix_ignoring_case(word, "epopt=") {
             return Self::PlayerOption(option.to_owned());
+        }
+        if let Some(amount) = strip_prefix_ignoring_case(word, "panning=") {
+            // As UADE: either decimal mark; a bad value means none.
+            let panning = amount
+                .replace(',', ".")
+                .parse()
+                .ok()
+                .and_then(Panning::new)
+                .unwrap_or(Panning::HARD_STEREO);
+            return Self::Panning(panning);
         }
         match word.to_ascii_lowercase().as_str() {
             "ignore_player_check" => Self::IgnorePlayerCheck,
@@ -58,6 +74,10 @@ impl PlayerSetting {
             "detect_format_by_content" => Self::ContentDetectionOnly,
             "speed_hack" => Self::SpeedHack,
             "ntsc" => Self::Ntsc,
+            "a500" => Self::Filter(Filter::A500),
+            "a1200" => Self::Filter(Filter::A1200),
+            "no_filter" => Self::Filter(Filter::Off),
+            "no_panning" => Self::NoPanning,
             _ => Self::Other(word.to_owned()),
         }
     }
@@ -103,6 +123,26 @@ impl Player {
                     _ => None,
                 })
                 .collect(),
+            // UADE's filter words are flags, applied in a fixed order:
+            // no_filter beats a1200, which beats a500.
+            filter: [Filter::Off, Filter::A1200, Filter::A500]
+                .into_iter()
+                .find(|filter| self.has(&PlayerSetting::Filter(*filter)))
+                .unwrap_or_default(),
+            // `panning=` is applied after the flags, and its values last
+            // first, so the first one wins over everything.
+            panning: self
+                .settings
+                .iter()
+                .find_map(|setting| match setting {
+                    PlayerSetting::Panning(panning) => Some(*panning),
+                    _ => None,
+                })
+                .unwrap_or(if self.has(&PlayerSetting::NoPanning) {
+                    Panning::HARD_STEREO
+                } else {
+                    Panning::default()
+                }),
             ..SongOptions::default()
         }
     }

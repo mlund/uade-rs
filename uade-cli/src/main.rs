@@ -13,8 +13,8 @@ mod wav;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand};
-use uade_core::{Machine, Status, StereoFrame};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use uade_core::{Filter, Machine, Panning, Status, StereoFrame};
 
 use crate::boot::{Request, boot, player_catalog};
 use crate::files::UadeFiles;
@@ -76,6 +76,39 @@ struct SongArgs {
     /// The subsong to play (default: the player's).
     #[arg(long)]
     subsong: Option<u32>,
+    /// The Amiga model whose output filter to copy (default: the player's
+    /// setting, else a500).
+    #[arg(long, value_enum)]
+    filter: Option<FilterModel>,
+    /// How far to mix left and right, 0 (Amiga hard stereo) to 1 (mono)
+    /// or 2 (swapped) (default: the player's setting, else 0.7).
+    #[arg(long, value_parser = parse_panning)]
+    panning: Option<Panning>,
+}
+
+/// `--filter` values.
+#[derive(Clone, Copy, ValueEnum)]
+enum FilterModel {
+    A500,
+    A1200,
+    Off,
+}
+
+impl From<FilterModel> for Filter {
+    fn from(model: FilterModel) -> Self {
+        match model {
+            FilterModel::A500 => Self::A500,
+            FilterModel::A1200 => Self::A1200,
+            FilterModel::Off => Self::Off,
+        }
+    }
+}
+
+fn parse_panning(text: &str) -> Result<Panning, String> {
+    text.parse()
+        .ok()
+        .and_then(Panning::new)
+        .ok_or_else(|| format!("must be a number from 0 to 2: {text}"))
 }
 
 fn parse_seconds(text: &str) -> Result<f64, String> {
@@ -93,6 +126,8 @@ impl SongArgs {
             module: &self.module,
             player: self.player.as_deref(),
             subsong: self.subsong,
+            filter: self.filter.map(Filter::from),
+            panning: self.panning,
         }
     }
 }

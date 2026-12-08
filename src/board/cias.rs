@@ -179,12 +179,19 @@ fn count_time_of_day(chip: &mut Cia8520) -> bool {
     alarm && requests_after_event(chip)
 }
 
+/// CIA-A port A bit 1: high turns the LED, and its filter, off.
+const LED_OFF: u8 = 1 << 1;
+
 #[derive(Default)]
 pub(crate) struct Cias {
     a: Cia8520,
     b: Cia8520,
     /// Colour clocks since the last E-clock pulse.
     e_clock_phase: u8,
+    /// CIA-A port A bit 1 written low: the LED, and the audio filter wired
+    /// to it, are on. Follows the written value whatever the data
+    /// direction, as UADE's does; off at power-on.
+    led_filter_on: bool,
 }
 
 impl Cias {
@@ -238,7 +245,18 @@ impl Cias {
         }
     }
 
+    pub(crate) fn led_filter_on(&self) -> bool {
+        self.led_filter_on
+    }
+
+    pub(crate) fn set_led_filter_on(&mut self, on: bool) {
+        self.led_filter_on = on;
+    }
+
     pub(crate) fn write(&mut self, address: CiaAddress, value: u8) {
+        if address.chip == CiaChip::A && address.register == CiaRegister::PortA {
+            self.led_filter_on = value & LED_OFF == 0;
+        }
         let chip = self.chip_mut(address.chip);
         chip.write(address.register.number(), value);
         // In one-shot mode a high-byte write reloads and starts the timer;

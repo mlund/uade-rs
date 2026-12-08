@@ -9,7 +9,7 @@ mod common;
 
 use common::uade_file;
 use proptest::prelude::*;
-use uade_core::{DetectedBy, NotDetected, PlayerCatalog, PlayerSetting};
+use uade_core::{DetectedBy, Filter, NotDetected, Panning, PlayerCatalog, PlayerSetting};
 
 /// Lines from UADE's eagleplayer.conf, plus a content-only player.
 const CONF: &str = "\
@@ -88,6 +88,32 @@ fn every_setting_and_prefix_is_kept() {
     assert_eq!(
         player.map(|player| player.prefixes().to_vec()),
         Some(vec!["a".to_owned(), "b".to_owned()])
+    );
+}
+
+// Players can carry their own filter and panning.
+#[test]
+fn players_can_set_filter_and_panning() {
+    let catalog = PlayerCatalog::parse(
+        "Bright\tprefixes=b\tno_filter\ta500\tpanning=1,0\n\
+         Plain\tprefixes=p\n\
+         Wide\tprefixes=w\ta1200\tno_panning\n\
+         Broken\tprefixes=x\tpanning=3\n",
+    );
+    let options = |name| catalog.player(name).map(|player| player.song_options());
+    let bright = options("Bright");
+    assert_eq!(bright.as_ref().map(|o| o.filter), Some(Filter::Off));
+    assert_eq!(bright.map(|o| o.panning), Panning::new(1.0));
+    let plain = options("Plain");
+    assert_eq!(plain.as_ref().map(|o| o.filter), Some(Filter::A500));
+    assert_eq!(plain.map(|o| o.panning), Some(Panning::UADE_DEFAULT));
+    let wide = options("Wide");
+    assert_eq!(wide.as_ref().map(|o| o.filter), Some(Filter::A1200));
+    assert_eq!(wide.map(|o| o.panning), Some(Panning::HARD_STEREO));
+    // An out-of-range value means no panning, as in UADE.
+    assert_eq!(
+        options("Broken").map(|o| o.panning),
+        Some(Panning::HARD_STEREO)
     );
 }
 
@@ -316,5 +342,25 @@ fn player_options_reach_score_in_uade_order() {
     assert_eq!(
         options,
         Some(vec!["vblank".to_owned(), "type:st24".to_owned()])
+    );
+}
+
+// In C a500/a1200/no_filter/no_panning are flag bits, applied
+// in eagleplayer.c's table order before any panning= attribute
+// (uadeconf.c set_options...: flags first), and no_filter is its own
+// switch (uadecontrol.c:57), so word order does not decide.
+#[test]
+fn filter_and_panning_words_combine_as_uade_flags() {
+    let catalog = PlayerCatalog::parse(
+        "NoFilterLast\tprefixes=n\ta1200\tno_filter\n\
+         BothModels\tprefixes=m\ta500\ta1200\n\
+         PanAfterNoPan\tprefixes=q\tno_panning\tpanning=0.5\n",
+    );
+    let options = |name| catalog.player(name).map(|player| player.song_options());
+    assert_eq!(options("NoFilterLast").map(|o| o.filter), Some(Filter::Off));
+    assert_eq!(options("BothModels").map(|o| o.filter), Some(Filter::A1200));
+    assert_eq!(
+        options("PanAfterNoPan").map(|o| o.panning),
+        Panning::new(0.5)
     );
 }

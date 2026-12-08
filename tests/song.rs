@@ -19,8 +19,8 @@ use common::{
 };
 use proptest::prelude::*;
 use uade_core::{
-    BootError, CompanionFiles, EndReason, Song, SongFiles, SongInfo, SongOptions, Status,
-    StereoFrame, SubsongRange,
+    BootError, CompanionFiles, EndReason, Filter, Panning, Song, SongFiles, SongInfo, SongOptions,
+    Status, StereoFrame, SubsongRange,
 };
 
 /// The mailbox, as UADE's `src/uade.c` and score's source lay it out.
@@ -407,6 +407,103 @@ fn render_reports_how_much_the_song_played() -> Result<(), BootError> {
     assert!(!has_sound(&frames[rendered.played..]));
     assert_eq!(song.render(&mut frames).played, 0);
     Ok(())
+}
+
+/// CIA-A port A, whose bit 1 low turns the LED filter on.
+const CIA_A_PORT_A: u32 = 0xBF_E001;
+
+/// The test tone through `filter` and `panning`, after `setup` ran.
+fn tone_through(setup: Program, filter: Filter, panning: Panning) -> Vec<StereoFrame> {
+    let options = SongOptions {
+        filter,
+        panning,
+        ..SongOptions::default()
+    };
+    let score = then_play(setup);
+    boot(&score, Some(&[0; 16]), &options, ())
+        .map(|mut song| render(&mut song, 4000).0)
+        .unwrap_or_default()
+}
+
+fn energy(frames: &[StereoFrame]) -> f64 {
+    frames
+        .iter()
+        .map(|frame| f64::from(frame.left).powi(2) + f64::from(frame.right).powi(2))
+        .sum()
+}
+
+fn raw_tone(setup: Program) -> Vec<StereoFrame> {
+    tone_through(setup, Filter::Off, Panning::HARD_STEREO)
+}
+
+// Songs get UADE's sound unless asked otherwise.
+#[test]
+fn songs_default_to_uade_filter_and_panning() {
+    let options = SongOptions::default();
+    assert_eq!(options.filter, Filter::A500);
+    assert_eq!(options.panning, Panning::UADE_DEFAULT);
+}
+
+// The A500's fixed filter takes the edge off the square wave's harmonics.
+#[test]
+fn a500_filter_darkens_the_tone() {
+    let raw = raw_tone(stand_in_score());
+    assert!(has_sound(&raw));
+    let filtered = tone_through(stand_in_score(), Filter::A500, Panning::HARD_STEREO);
+    assert!(energy(&filtered) < 0.95 * energy(&raw));
+}
+
+// F4: without the LED, the A1200 passes Paula's output unchanged.
+#[test]
+fn a1200_without_led_is_unfiltered() {
+    let raw = raw_tone(stand_in_score());
+    assert!(has_sound(&raw));
+    assert_eq!(
+        tone_through(stand_in_score(), Filter::A1200, Panning::HARD_STEREO),
+        raw
+    );
+}
+
+// F3: the LED filter is on while CIA-A port A bit 1 is low, as the song
+// sets it.
+#[test]
+fn led_filter_follows_cia_port_a() {
+    let led = |value| stand_in_score().move_byte_to_absolute(value, CIA_A_PORT_A);
+    let raw = raw_tone(stand_in_score());
+    let led_on = tone_through(led(0xFC), Filter::A1200, Panning::HARD_STEREO);
+    assert!(energy(&led_on) < 0.95 * energy(&raw));
+    let led_off = tone_through(led(0xFE), Filter::A1200, Panning::HARD_STEREO);
+    assert_eq!(led_off, raw);
+    // A RESET instruction leaves the LED as it was, as in UADE.
+    let after_reset = tone_through(
+        led(0xFC).reset_devices(),
+        Filter::A1200,
+        Panning::HARD_STEREO,
+    );
+    // (RESET takes time, so the tone starts later: compare loudness.)
+    assert!(energy(&after_reset) < 0.95 * energy(&raw_tone(stand_in_score().reset_devices())));
+    // The raw tone itself is the same whatever the LED does.
+    assert_eq!(
+        tone_through(led(0xFC), Filter::Off, Panning::HARD_STEREO),
+        raw
+    );
+}
+
+// F5 through a song: each side moves 89/256 of the way to the other, as
+// UADE's integer panning does at 0.7.
+#[test]
+fn panning_mixes_as_uade_does() {
+    let raw = raw_tone(stand_in_score());
+    let panned = tone_through(stand_in_score(), Filter::Off, Panning::UADE_DEFAULT);
+    assert!(has_sound(&raw));
+    for (raw, panned) in raw.iter().zip(&panned) {
+        let (left, right) = (i32::from(raw.left), i32::from(raw.right));
+        let shift = (right - left) * 89;
+        let expected_left = (left * 256 + shift) >> 8;
+        let expected_right = (right * 256 - shift) >> 8;
+        assert!((i32::from(panned.left) - expected_left).abs() <= 1);
+        assert!((i32::from(panned.right) - expected_right).abs() <= 1);
+    }
 }
 
 // Before output starts, a failure is a boot error; after, it ends the song.

@@ -9,12 +9,15 @@
 
 mod board;
 mod detect;
+mod output;
 mod song;
 
 pub use detect::{DetectedBy, Detection, NotDetected, Player, PlayerCatalog, PlayerSetting};
+pub use output::{Filter, Panning};
 
 use board::{Board, GuestMemory};
 use m68k::{CpuCore, CpuType, CycleBatchControl, CycleBatchExit};
+use output::OutputStage;
 pub use song::{
     BootError, CompanionFiles, CompanionPath, EndReason, Rendered, Song, SongFiles, SongInfo,
     SongOptions, Status, SubsongRange,
@@ -47,7 +50,8 @@ const SUPERVISOR_INTERRUPTS_MASKED: u16 = 0x2700;
 /// Gain: each side sums two channels, so one channel at full volume playing
 /// its largest sample reaches half of full scale; sample `$40` reaches a
 /// quarter (±8192). Each frame is the average of the output over its
-/// colour clocks; there is no filtering beyond that.
+/// colour clocks. A [`Machine`] gives that as it is; a [`Song`] then
+/// applies its [`Filter`] and [`Panning`].
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StereoFrame {
@@ -99,6 +103,7 @@ pub struct Machine {
     /// CPU cycles already spent beyond the last slice's budget; an
     /// instruction cannot stop mid-way, so the next slice pays it back.
     cpu_cycle_debt: i32,
+    output: OutputStage,
 }
 
 impl Default for Machine {
@@ -125,6 +130,7 @@ impl Machine {
             board: Board::new(),
             running: false,
             cpu_cycle_debt: 0,
+            output: OutputStage::raw(),
         }
     }
 
@@ -151,6 +157,7 @@ impl Machine {
         self.cpu.set_sp(Self::CHIP_RAM_BYTES);
         self.cpu.pc = entry;
         self.cpu_cycle_debt = 0;
+        self.output.reset();
         self.running = true;
     }
 
@@ -160,6 +167,12 @@ impl Machine {
         for frame in frames {
             *frame = self.render_frame(&mut ());
         }
+    }
+
+    /// Filter and pan the output from now on; a bare machine gives Paula's
+    /// raw output.
+    pub(crate) fn set_output(&mut self, filter: Filter, panning: Panning) {
+        self.output = OutputStage::new(filter, panning);
     }
 
     /// Chip RAM, for a host setting up or answering the guest.
@@ -177,9 +190,12 @@ impl Machine {
             right += slice.right;
         }
         let average = COLOUR_CLOCKS_PER_FRAME as f32;
+        let (left, right) =
+            self.output
+                .process(left / average, right / average, self.board.led_filter_on());
         StereoFrame {
-            left: to_sample(left / average),
-            right: to_sample(right / average),
+            left: to_sample(left),
+            right: to_sample(right),
         }
     }
 

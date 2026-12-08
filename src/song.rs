@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crate::board::GuestMemory;
-use crate::{Host, Machine, StereoFrame};
+use crate::{Filter, Host, Machine, Panning, StereoFrame};
 
 /// Where UADE puts things, and the mailbox both sides read (UADE
 /// `src/uade.c`, score `amigasrc/score/score.s`).
@@ -115,6 +115,10 @@ pub struct SongOptions {
     /// Options the player asks for by name (eagleplayer.conf `epopt=`,
     /// e.g. `type:st24`).
     pub player_options: Vec<String>,
+    /// The Amiga model whose output filters to copy.
+    pub filter: Filter,
+    /// How far left and right are mixed into each other.
+    pub panning: Panning,
 }
 
 impl Default for SongOptions {
@@ -125,6 +129,8 @@ impl Default for SongOptions {
             ignore_player_check: false,
             ignore_player_song_end: false,
             player_options: Vec::new(),
+            filter: Filter::default(),
+            panning: Panning::default(),
         }
     }
 }
@@ -312,6 +318,7 @@ impl Song {
         if !layout.load(&mut machine.memory(), &files, options) {
             return Err(BootError::DoesNotFit { needed: layout.end });
         }
+        machine.set_output(options.filter, options.panning);
         machine.start(address::SCORE);
         let mut score = ScoreLink::new(Box::new(companions), &options.player_options);
         // Whole frames, rounded up; `as` saturates a huge limit.

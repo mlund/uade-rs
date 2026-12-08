@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use uade_core::{PlayerCatalog, Song, SongFiles};
+use uade_core::{Filter, Panning, PlayerCatalog, Song, SongFiles};
 
 use crate::companions::DiskCompanions;
 use crate::files::{UadeFile, UadeFiles};
@@ -14,6 +14,10 @@ pub(crate) struct Request<'a> {
     /// A player name overriding detection.
     pub(crate) player: Option<&'a str>,
     pub(crate) subsong: Option<u32>,
+    /// Overrides the player's filter.
+    pub(crate) filter: Option<Filter>,
+    /// Overrides the player's panning.
+    pub(crate) panning: Option<Panning>,
 }
 
 /// A booted song and the player chosen for it.
@@ -54,6 +58,8 @@ pub(crate) fn boot(files: &UadeFiles, request: &Request<'_>) -> Result<Booted, S
         }
     };
     options.subsong = request.subsong;
+    options.filter = request.filter.unwrap_or(options.filter);
+    options.panning = request.panning.unwrap_or(options.panning);
     let score = files
         .read(UadeFile::Score)
         .ok_or("UADE's score not found")?;
