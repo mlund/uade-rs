@@ -7,7 +7,7 @@
 mod board;
 
 use board::Board;
-use m68k::{CpuCore, CpuType, CycleBatchExit};
+use m68k::{CpuCore, CpuType, CycleBatchControl, CycleBatchExit};
 
 /// PAL colour clock: Paula's and Agnus's time base.
 const PAL_COLOUR_CLOCK_HZ: f64 = 3_546_895.0;
@@ -135,7 +135,6 @@ impl Machine {
     pub fn start(&mut self, entry: u32) {
         self.board.reset_chipset();
         self.cpu.pulse_reset();
-        self.cpu.set_irq(0);
         self.cpu.set_sr(SUPERVISOR_INTERRUPTS_MASKED);
         self.cpu.set_sp(Self::CHIP_RAM_BYTES);
         self.cpu.pc = entry;
@@ -173,11 +172,18 @@ impl Machine {
         let mut remaining =
             colour_clocks as i32 * CPU_CYCLES_PER_COLOUR_CLOCK - self.cpu_cycle_debt;
         while remaining > 0 {
-            // The core latches the level until it takes an interrupt, so it
-            // must be refreshed whenever Paula's request can have changed:
-            // at every slice and after every interrupt-register write.
+            // The core treats the level as a latch it clears on taking an
+            // interrupt, so refresh it from Paula before every batch and
+            // after every instruction or interrupt entry, as the wires would.
             self.cpu.set_irq(self.board.interrupt_level());
-            let batch = self.cpu.run_for_cycles(&mut self.board, remaining);
+            let batch = self.cpu.run_for_cycles_with_boundary_hook(
+                &mut self.board,
+                remaining,
+                |cpu, board, _| {
+                    cpu.set_irq(board.interrupt_level());
+                    CycleBatchControl::Continue
+                },
+            );
             let spent = batch.cycles + self.finish_batch(batch.exit, remaining);
             if spent <= 0 {
                 break;

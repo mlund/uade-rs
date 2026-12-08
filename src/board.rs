@@ -4,7 +4,9 @@
 //! Every address decodes to chip RAM, a known custom register, or nothing.
 //! "Nothing" reads as zero and ignores writes, so no guest access can fail.
 
-use emu198x_commodore_paula_8364::{AudioField, Paula8364, decode::audio_register};
+use emu198x_commodore_paula_8364::{
+    AudioField, Paula8364, bits::INT_SETCLR as SET_CLEAR, decode::audio_register,
+};
 use m68k::AddressBus;
 
 use crate::{LoadError, Machine};
@@ -29,16 +31,12 @@ const FIRST_AUDIO_SLOT: u16 = 0x0D;
 
 const CUSTOM_REGISTERS: std::ops::RangeInclusive<u32> = 0xDF_F000..=0xDF_F1FF;
 
-/// Bit 15 of DMACON/INTENA/INTREQ/ADKCON writes: set (1) or clear (0) the
-/// other bits that are 1.
-const SET_CLEAR: u16 = 0x8000;
-
 /// DMACON bits a write may change; the rest are status the chips report.
 const DMA_CONTROL_WRITABLE: u16 = 0x07FF;
 
 /// One of Paula's four audio channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AudioChannel {
+enum AudioChannel {
     Zero,
     One,
     Two,
@@ -52,12 +50,23 @@ impl AudioChannel {
         Self::ALL.get(usize::from(index)).copied()
     }
 
+    /// The channel whose DMA slot falls at `line_position`, if any.
+    fn with_dma_slot_at(line_position: u16) -> Option<Self> {
+        match line_position.wrapping_sub(FIRST_AUDIO_SLOT) {
+            0 => Some(Self::Zero),
+            2 => Some(Self::One),
+            4 => Some(Self::Two),
+            6 => Some(Self::Three),
+            _ => None,
+        }
+    }
+
     fn index(self) -> u8 {
         self as u8
     }
 }
 
-/// DMA control (DMACON). Only the bits audio needs are named.
+/// DMA control (DMACON).
 #[derive(Debug, Clone, Copy, Default)]
 struct DmaControl(u16);
 
@@ -73,6 +82,24 @@ impl DmaControl {
 
     fn bits(self) -> u16 {
         self.0
+    }
+}
+
+/// Where the video beam is: the time base for DMA slots and raster waits.
+#[derive(Debug, Clone, Copy, Default)]
+struct Beam {
+    line: u16,
+    /// Colour clocks since the start of the line.
+    line_position: u16,
+}
+
+impl Beam {
+    fn advance(&mut self) {
+        self.line_position += 1;
+        if self.line_position == COLOUR_CLOCKS_PER_LINE {
+            self.line_position = 0;
+            self.line = (self.line + 1) % LINES_PER_FRAME;
+        }
     }
 }
 
@@ -128,6 +155,14 @@ impl CustomRegister {
             }
         })
     }
+
+    fn at(address: u32) -> Option<Self> {
+        if !CUSTOM_REGISTERS.contains(&address) {
+            return None;
+        }
+        let offset = u16::try_from((address - CUSTOM_REGISTERS.start()) & !1).ok()?;
+        Self::decode(offset)
+    }
 }
 
 /// Output levels summed over some colour clocks; each clock contributes at
@@ -138,37 +173,31 @@ pub(crate) struct StereoSum {
     pub(crate) right: f32,
 }
 
-pub(crate) struct Board {
-    chip_ram: Vec<u8>,
+/// All chip state that a restart returns to power-on; chip RAM is not part
+/// of it.
+#[derive(Default)]
+struct Chipset {
     paula: Paula8364,
     dma_control: DmaControl,
-    line_position: u16,
-    line: u16,
-    /// Set by writes that change what the CPU or Paula must see at once;
-    /// the CPU then stops at the next instruction boundary to resync.
-    boundary_requested: bool,
+    beam: Beam,
+}
+
+pub(crate) struct Board {
+    chip_ram: Vec<u8>,
+    chipset: Chipset,
 }
 
 impl Board {
     pub(crate) fn new() -> Self {
         Self {
             chip_ram: vec![0; CHIP_RAM_SIZE],
-            paula: Paula8364::new(),
-            dma_control: DmaControl::default(),
-            line_position: 0,
-            line: 0,
-            boundary_requested: false,
+            chipset: Chipset::default(),
         }
     }
 
-    /// Back to power-on state, keeping chip RAM: Paula, DMA control and
-    /// the beam all restart.
+    /// Back to power-on state, keeping chip RAM.
     pub(crate) fn reset_chipset(&mut self) {
-        self.paula = Paula8364::new();
-        self.dma_control = DmaControl::default();
-        self.line_position = 0;
-        self.line = 0;
-        self.boundary_requested = false;
+        self.chipset = Chipset::default();
     }
 
     /// Writes `bytes` at `address` only if all of them fit in chip RAM.
@@ -187,7 +216,7 @@ impl Board {
 
     /// The 68k interrupt priority level Paula is asserting.
     pub(crate) fn interrupt_level(&self) -> u8 {
-        self.paula.compute_ipl()
+        self.chipset.paula.compute_ipl()
     }
 
     /// Run the chipset for `colour_clocks` and return the summed output.
@@ -197,7 +226,8 @@ impl Board {
             self.advance_colour_clock();
             // The crate wires channels 1+2 left and 0+3 right; the Amiga
             // board (and C UADE) wire 0+3 left and 1+2 right.
-            let (channels_one_and_two, channels_zero_and_three) = self.paula.mix_audio_stereo();
+            let (channels_one_and_two, channels_zero_and_three) =
+                self.chipset.paula.mix_audio_stereo();
             sum.left += channels_zero_and_three;
             sum.right += channels_one_and_two;
         }
@@ -206,39 +236,38 @@ impl Board {
 
     /// Grant this colour clock's audio DMA slot, if any, and step Paula.
     fn advance_colour_clock(&mut self) {
-        let slot = self
-            .line_position
-            .checked_sub(FIRST_AUDIO_SLOT)
-            .filter(|offset| offset % 2 == 0)
-            .and_then(|offset| u8::try_from(offset / 2).ok())
-            .and_then(AudioChannel::from_index);
+        let Chipset {
+            paula,
+            dma_control,
+            beam,
+        } = &mut self.chipset;
+        let slot = AudioChannel::with_dma_slot_at(beam.line_position);
         let chip_ram = &self.chip_ram;
-        self.paula.tick_audio_cck(
-            self.dma_control.bits(),
+        paula.tick_audio_cck(
+            dma_control.bits(),
             slot.map(AudioChannel::index),
             |address| {
                 let address = (address & CHIP_ADDRESS_MASK) as usize;
                 chip_ram.get(address).copied().unwrap_or(0)
             },
         );
-        self.line_position += 1;
-        if self.line_position == COLOUR_CLOCKS_PER_LINE {
-            self.line_position = 0;
-            self.line = (self.line + 1) % LINES_PER_FRAME;
-        }
+        beam.advance();
     }
 
     fn read_custom(&self, register: CustomRegister) -> u16 {
+        let Chipset {
+            paula,
+            dma_control,
+            beam,
+        } = &self.chipset;
         match register {
-            CustomRegister::DmaControlRead => self.dma_control.bits(),
-            CustomRegister::BeamPositionHigh => self.line >> 8,
-            CustomRegister::BeamPosition => (self.line & 0xFF) << 8 | self.line_position,
-            CustomRegister::AudioControlRead => self.paula.adkcon(),
-            CustomRegister::InterruptEnableRead => self.paula.intena(),
-            CustomRegister::InterruptRequestRead => self.paula.intreq(),
-            CustomRegister::Audio { channel, field } => {
-                self.paula.read_audio(channel.index(), field)
-            }
+            CustomRegister::DmaControlRead => dma_control.bits(),
+            CustomRegister::BeamPositionHigh => beam.line >> 8,
+            CustomRegister::BeamPosition => (beam.line & 0xFF) << 8 | beam.line_position,
+            CustomRegister::AudioControlRead => paula.adkcon(),
+            CustomRegister::InterruptEnableRead => paula.intena(),
+            CustomRegister::InterruptRequestRead => paula.intreq(),
+            CustomRegister::Audio { channel, field } => paula.read_audio(channel.index(), field),
             // Write-only registers read as zero.
             CustomRegister::DmaControl
             | CustomRegister::InterruptEnable
@@ -248,25 +277,22 @@ impl Board {
     }
 
     fn write_custom(&mut self, register: CustomRegister, value: u16) {
+        let Chipset {
+            paula, dma_control, ..
+        } = &mut self.chipset;
         match register {
             CustomRegister::DmaControl => {
-                self.dma_control.apply_set_clear(value);
-                // A channel switched off and on again within one CPU slice
-                // must still restart, so Paula sees each change as it lands.
-                self.paula.sync_audio_dma_control(self.dma_control.bits());
-                self.boundary_requested = true;
+                dma_control.apply_set_clear(value);
+                // A channel switched off and on again before the chipset
+                // next advances must still restart, so Paula sees each
+                // change as it lands.
+                paula.sync_audio_dma_control(dma_control.bits());
             }
-            CustomRegister::InterruptEnable => {
-                self.paula.write_intena(value);
-                self.boundary_requested = true;
-            }
-            CustomRegister::InterruptRequest => {
-                self.paula.write_intreq(value);
-                self.boundary_requested = true;
-            }
-            CustomRegister::AudioControl => self.paula.write_adkcon(value),
+            CustomRegister::InterruptEnable => paula.write_intena(value),
+            CustomRegister::InterruptRequest => paula.write_intreq(value),
+            CustomRegister::AudioControl => paula.write_adkcon(value),
             CustomRegister::Audio { channel, field } => {
-                self.paula.write_audio(channel.index(), field, value);
+                paula.write_audio(channel.index(), field, value);
             }
             // Read-only registers ignore writes.
             CustomRegister::DmaControlRead
@@ -278,25 +304,30 @@ impl Board {
         }
     }
 
-    fn custom_register_at(address: u32) -> Option<CustomRegister> {
-        if !CUSTOM_REGISTERS.contains(&address) {
-            return None;
-        }
-        let offset = u16::try_from((address - CUSTOM_REGISTERS.start()) & !1).ok()?;
-        CustomRegister::decode(offset)
+    /// `N` bytes of chip RAM from `address`, if all of them are inside it.
+    fn chip_ram_bytes<const N: usize>(&self, address: u32) -> Option<[u8; N]> {
+        let start = address as usize;
+        self.chip_ram
+            .get(start..start.checked_add(N)?)?
+            .try_into()
+            .ok()
+    }
+
+    fn chip_ram_bytes_mut<const N: usize>(&mut self, address: u32) -> Option<&mut [u8]> {
+        let start = address as usize;
+        self.chip_ram.get_mut(start..start.checked_add(N)?)
     }
 }
 
+// Each access tries chip RAM in one slice first (the common case), then the
+// custom registers; anything else, including a word straddling the end of
+// chip RAM, falls back to bytes so it behaves like the bytes it covers.
 impl AddressBus for Board {
-    fn take_boundary_request(&mut self) -> bool {
-        std::mem::take(&mut self.boundary_requested)
-    }
-
     fn read_byte(&mut self, address: u32) -> u8 {
-        if let Some(byte) = self.chip_ram.get(address as usize) {
-            return *byte;
+        if let Some([byte]) = self.chip_ram_bytes(address) {
+            return byte;
         }
-        let Some(register) = Self::custom_register_at(address) else {
+        let Some(register) = CustomRegister::at(address) else {
             return 0;
         };
         let [high, low] = self.read_custom(register).to_be_bytes();
@@ -304,11 +335,12 @@ impl AddressBus for Board {
     }
 
     fn read_word(&mut self, address: u32) -> u16 {
-        if let Some(register) = Self::custom_register_at(address) {
+        if let Some(bytes) = self.chip_ram_bytes(address) {
+            return u16::from_be_bytes(bytes);
+        }
+        if let Some(register) = CustomRegister::at(address) {
             return self.read_custom(register);
         }
-        // Byte by byte, so a word straddling the end of chip RAM behaves
-        // like the two byte accesses it covers.
         u16::from_be_bytes([
             self.read_byte(address),
             self.read_byte(address.wrapping_add(1)),
@@ -316,15 +348,18 @@ impl AddressBus for Board {
     }
 
     fn read_long(&mut self, address: u32) -> u32 {
-        let high = self.read_word(address);
-        let low = self.read_word(address.wrapping_add(2));
-        u32::from(high) << 16 | u32::from(low)
+        if let Some(bytes) = self.chip_ram_bytes(address) {
+            return u32::from_be_bytes(bytes);
+        }
+        let [high_0, high_1] = self.read_word(address).to_be_bytes();
+        let [low_0, low_1] = self.read_word(address.wrapping_add(2)).to_be_bytes();
+        u32::from_be_bytes([high_0, high_1, low_0, low_1])
     }
 
     fn write_byte(&mut self, address: u32, value: u8) {
-        if let Some(byte) = self.chip_ram.get_mut(address as usize) {
-            *byte = value;
-        } else if let Some(register) = Self::custom_register_at(address) {
+        if let Some(destination) = self.chip_ram_bytes_mut::<1>(address) {
+            destination.copy_from_slice(&[value]);
+        } else if let Some(register) = CustomRegister::at(address) {
             // A 68000 byte write drives the same byte on both data-bus halves,
             // and the custom chips always latch the full word.
             self.write_custom(register, u16::from_be_bytes([value, value]));
@@ -332,17 +367,24 @@ impl AddressBus for Board {
     }
 
     fn write_word(&mut self, address: u32, value: u16) {
-        if let Some(register) = Self::custom_register_at(address) {
+        if let Some(destination) = self.chip_ram_bytes_mut::<2>(address) {
+            destination.copy_from_slice(&value.to_be_bytes());
+        } else if let Some(register) = CustomRegister::at(address) {
             self.write_custom(register, value);
-            return;
+        } else {
+            let [high, low] = value.to_be_bytes();
+            self.write_byte(address, high);
+            self.write_byte(address.wrapping_add(1), low);
         }
-        let [high, low] = value.to_be_bytes();
-        self.write_byte(address, high);
-        self.write_byte(address.wrapping_add(1), low);
     }
 
     fn write_long(&mut self, address: u32, value: u32) {
-        self.write_word(address, (value >> 16) as u16);
-        self.write_word(address.wrapping_add(2), value as u16);
+        if let Some(destination) = self.chip_ram_bytes_mut::<4>(address) {
+            destination.copy_from_slice(&value.to_be_bytes());
+            return;
+        }
+        let [high_0, high_1, low_0, low_1] = value.to_be_bytes();
+        self.write_word(address, u16::from_be_bytes([high_0, high_1]));
+        self.write_word(address.wrapping_add(2), u16::from_be_bytes([low_0, low_1]));
     }
 }

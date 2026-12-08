@@ -45,20 +45,18 @@ pub mod register {
     /// Interrupt enable: master enable for all interrupts.
     pub const INTERRUPT_MASTER_ENABLE: u16 = 1 << 14;
 
-    fn audio(channel: Channel) -> u32 {
+    /// The first of a channel's registers: where its sample starts.
+    pub fn audio_location(channel: Channel) -> u32 {
         0xDF_F0A0 + 0x10 * u32::from(channel.number())
     }
-    pub fn audio_location(channel: Channel) -> u32 {
-        audio(channel)
-    }
     pub fn audio_length(channel: Channel) -> u32 {
-        audio(channel) + 4
+        audio_location(channel) + 4
     }
     pub fn audio_period(channel: Channel) -> u32 {
-        audio(channel) + 6
+        audio_location(channel) + 6
     }
     pub fn audio_volume(channel: Channel) -> u32 {
-        audio(channel) + 8
+        audio_location(channel) + 8
     }
 }
 
@@ -80,8 +78,9 @@ impl Program {
     }
 
     fn long(mut self, value: u32) -> Self {
-        self.words.push((value >> 16) as u16);
-        self.words.push(value as u16);
+        let [high_0, high_1, low_0, low_1] = value.to_be_bytes();
+        self.words.push(u16::from_be_bytes([high_0, high_1]));
+        self.words.push(u16::from_be_bytes([low_0, low_1]));
         self
     }
 
@@ -97,10 +96,7 @@ impl Program {
 
     /// `move.l #value,address.l`
     pub fn move_long_to_absolute(self, value: u32, address: u32) -> Self {
-        self.word(0x23FC)
-            .word((value >> 16) as u16)
-            .word(value as u16)
-            .long(address)
+        self.word(0x23FC).long(value).long(address)
     }
 
     /// `eori.w #value,address.l`
@@ -194,11 +190,14 @@ pub fn start_square_wave(program: Program, channel: Channel, volume: u16) -> Pro
 }
 
 /// Peak and trough of a stretch of one stereo side; `None` if empty.
-pub fn extremes(samples: impl Iterator<Item = i16>) -> Option<(i16, i16)> {
-    samples.fold(None, |range, sample| match range {
-        None => Some((sample, sample)),
-        Some((max, min)) => Some((max.max(sample), min.min(sample))),
-    })
+pub fn extremes(samples: &[i16]) -> Option<(i16, i16)> {
+    samples
+        .iter()
+        .copied()
+        .fold(None, |range, sample| match range {
+            None => Some((sample, sample)),
+            Some((max, min)) => Some((max.max(sample), min.min(sample))),
+        })
 }
 
 /// Frame indices where the signal goes from negative to non-negative.
