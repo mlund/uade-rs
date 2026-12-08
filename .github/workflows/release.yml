@@ -55,7 +55,10 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
-          path: uade-rs-*.*
+          # Archives only: the staging folder's name has the tag's dots too.
+          path: |
+            uade-rs-*.zip
+            uade-rs-*.tar.gz
           if-no-files-found: error
 
   publish:
