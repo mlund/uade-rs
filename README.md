@@ -24,10 +24,10 @@ checkout, pass `--uade-dir DIR` before the command.
 
 The `uade-core` library provides the emulator and song rendering API without
 requiring the CLI or host audio playback. The CLI's `playback` feature uses
-CPAL; disable default features for WAV rendering without host audio:
+CPAL; for WAV rendering without host audio, keep only the bundled players:
 
 ```sh
-cargo run -p uade-cli --no-default-features -- render songs/AHX.Cruisin -o music.wav
+cargo run -p uade-cli --no-default-features --features bundled-players -- render songs/AHX.Cruisin -o music.wav
 ```
 
 ## License
