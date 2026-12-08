@@ -26,8 +26,10 @@ const HUNK_COUNT_MASK: u32 = 0xFFFF;
 /// table; resident libraries, which no player uses, are refused too.
 pub(super) fn loaded_size(player: &[u8]) -> Result<u64, BootError> {
     let mut longs = player
-        .chunks_exact(4)
-        .map(|bytes| bytes.try_into().map_or(0, u32::from_be_bytes));
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&bytes| u32::from_be_bytes(bytes));
     let mut next = || longs.next().ok_or(BootError::TruncatedPlayer);
 
     if next()? != HUNK_HEADER {

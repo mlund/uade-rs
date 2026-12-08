@@ -126,10 +126,10 @@ impl Patterns {
             0xF if argument > 0x1F => 0xE,
             _ => usize::from(effect),
         };
-        if effect != 0 || argument != 0 {
-            if let Some(count) = self.counts.get_mut(slot) {
-                *count += 1;
-            }
+        if (effect != 0 || argument != 0)
+            && let Some(count) = self.counts.get_mut(slot)
+        {
+            *count += 1;
         }
         // E's arguments are not kept. F's argument goes to slot $F, whichever slot counts it.
         let kept = (effect != 0xE).then_some(usize::from(effect));

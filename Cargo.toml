@@ -3,9 +3,8 @@ members = [".", "xtask", "uade-cli"]
 
 [workspace.package]
 edition = "2024"
-# 1.85 for edition 2024; 1.87 for `is_multiple_of`. Also makes the
-# allow_attributes lints effective (they need #[expect], 1.81+).
-rust-version = "1.87"
+# The m68k crate needs 1.93.
+rust-version = "1.93"
 license = "GPL-2.0-or-later"
 
 [package]
