@@ -30,6 +30,13 @@ CPAL; for WAV rendering without host audio, keep only the bundled players:
 cargo run -p uade-cli --no-default-features --features bundled-players -- render songs/AHX.Cruisin -o music.wav
 ```
 
+## Development
+
+- Deep modules: small interfaces hiding much behaviour.
+- No panics, no `unsafe`.
+- Minimal dependencies; the core builds for WebAssembly.
+- Lints and static analysis: `cargo xtask verify` (clippy, `cargo deny`, tests, docs); `cargo xtask mutants` for mutation testing.
+
 ## License
 
 The Rust code is GPL-2.0-or-later. Bundled UADE players have mixed licenses;
