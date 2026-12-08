@@ -3,7 +3,7 @@
 
 /// One of Paula's four audio channels, as a guest program addresses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Channel {
+pub(crate) enum Channel {
     Zero,
     One,
     Two,
@@ -11,69 +11,69 @@ pub enum Channel {
 }
 
 impl Channel {
-    pub const ALL: [Self; 4] = [Self::Zero, Self::One, Self::Two, Self::Three];
+    pub(crate) const ALL: [Self; 4] = [Self::Zero, Self::One, Self::Two, Self::Three];
 
     fn number(self) -> u16 {
         self as u16
     }
 
     /// This channel's bit in DMA control and in the interrupt registers.
-    pub fn dma_bit(self) -> u16 {
+    pub(crate) fn dma_bit(self) -> u16 {
         1 << self.number()
     }
 
-    pub fn interrupt_bit(self) -> u16 {
+    pub(crate) fn interrupt_bit(self) -> u16 {
         1 << (7 + self.number())
     }
 }
 
 /// Custom-chip register addresses and bits: the guest-facing interface.
-pub mod register {
+pub(crate) mod register {
     use super::Channel;
 
-    pub const DMA_CONTROL: u32 = 0xDF_F096;
+    pub(crate) const DMA_CONTROL: u32 = 0xDF_F096;
     /// Beam position: line counter (low 8 bits) in the high byte,
     /// horizontal position in the low byte.
-    pub const BEAM_POSITION: u32 = 0xDF_F006;
-    pub const INTERRUPT_ENABLE: u32 = 0xDF_F09A;
-    pub const INTERRUPT_REQUEST: u32 = 0xDF_F09C;
+    pub(crate) const BEAM_POSITION: u32 = 0xDF_F006;
+    pub(crate) const INTERRUPT_ENABLE: u32 = 0xDF_F09A;
+    pub(crate) const INTERRUPT_REQUEST: u32 = 0xDF_F09C;
 
     /// Write bit 15 to set the other 1 bits; leave it clear to clear them.
-    pub const SET: u16 = 0x8000;
+    pub(crate) const SET: u16 = 0x8000;
     /// DMA control: master enable for all DMA.
-    pub const DMA_MASTER_ENABLE: u16 = 1 << 9;
+    pub(crate) const DMA_MASTER_ENABLE: u16 = 1 << 9;
     /// Interrupt enable: master enable for all interrupts.
-    pub const INTERRUPT_MASTER_ENABLE: u16 = 1 << 14;
+    pub(crate) const INTERRUPT_MASTER_ENABLE: u16 = 1 << 14;
 
     /// The first of a channel's registers: where its sample starts.
-    pub fn audio_location(channel: Channel) -> u32 {
+    pub(crate) fn audio_location(channel: Channel) -> u32 {
         0xDF_F0A0 + 0x10 * u32::from(channel.number())
     }
-    pub fn audio_length(channel: Channel) -> u32 {
+    pub(crate) fn audio_length(channel: Channel) -> u32 {
         audio_location(channel) + 4
     }
-    pub fn audio_period(channel: Channel) -> u32 {
+    pub(crate) fn audio_period(channel: Channel) -> u32 {
         audio_location(channel) + 6
     }
-    pub fn audio_volume(channel: Channel) -> u32 {
+    pub(crate) fn audio_volume(channel: Channel) -> u32 {
         audio_location(channel) + 8
     }
 }
 
 /// 68000 status register values.
-pub mod status {
+pub(crate) mod status {
     /// Supervisor mode, interrupt mask 0: every level is taken.
-    pub const SUPERVISOR_INTERRUPTS_ENABLED: u16 = 0x2000;
+    pub(crate) const SUPERVISOR_INTERRUPTS_ENABLED: u16 = 0x2000;
 }
 
 /// Big-endian 68000 machine code under construction.
 #[derive(Default)]
-pub struct Program {
+pub(crate) struct Program {
     words: Vec<u16>,
 }
 
 impl Program {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
@@ -90,38 +90,38 @@ impl Program {
     }
 
     /// `move.w #value,address.l`
-    pub fn move_word_to_absolute(self, value: u16, address: u32) -> Self {
+    pub(crate) fn move_word_to_absolute(self, value: u16, address: u32) -> Self {
         self.word(0x33FC).word(value).long(address)
     }
 
     /// `move.l #value,address.l`
-    pub fn move_long_to_absolute(self, value: u32, address: u32) -> Self {
+    pub(crate) fn move_long_to_absolute(self, value: u32, address: u32) -> Self {
         self.word(0x23FC).long(value).long(address)
     }
 
     /// `eori.w #value,address.l`
-    pub fn exclusive_or_word_at_absolute(self, value: u16, address: u32) -> Self {
+    pub(crate) fn exclusive_or_word_at_absolute(self, value: u16, address: u32) -> Self {
         self.word(0x0A79).word(value).long(address)
     }
 
     /// `move.w source.l,destination.l`
-    pub fn copy_word(self, source: u32, destination: u32) -> Self {
+    pub(crate) fn copy_word(self, source: u32, destination: u32) -> Self {
         self.word(0x33F9).long(source).long(destination)
     }
 
     /// `move.w address.l,d0`
-    pub fn move_word_from_absolute(self, address: u32) -> Self {
+    pub(crate) fn move_word_from_absolute(self, address: u32) -> Self {
         self.word(0x3039).long(address)
     }
 
     /// `move.w #value,sr`
-    pub fn move_to_status_register(self, value: u16) -> Self {
+    pub(crate) fn move_to_status_register(self, value: u16) -> Self {
         self.word(0x46FC).word(value)
     }
 
     /// Loop until the beam's line counter (low 8 bits) equals `line`:
     /// `.wait: cmpi.b #line,$DFF006.l / bne.s .wait`
-    pub fn wait_for_line(self, line: u8) -> Self {
+    pub(crate) fn wait_for_line(self, line: u8) -> Self {
         self.word(0x0C39)
             .word(u16::from(line))
             .long(register::BEAM_POSITION)
@@ -129,36 +129,36 @@ impl Program {
     }
 
     /// `bne.s *`: park the CPU if the last result was non-zero.
-    pub fn park_if_not_zero(self) -> Self {
+    pub(crate) fn park_if_not_zero(self) -> Self {
         self.word(0x66FE)
     }
 
     /// `nop`
-    pub fn no_operation(self) -> Self {
+    pub(crate) fn no_operation(self) -> Self {
         self.word(0x4E71)
     }
 
     /// `lea address.l,a7`: move the stack.
-    pub fn load_stack_pointer(self, address: u32) -> Self {
+    pub(crate) fn load_stack_pointer(self, address: u32) -> Self {
         self.word(0x4FF9).long(address)
     }
 
     /// `jmp address.l`
-    pub fn jump(self, address: u32) -> Self {
+    pub(crate) fn jump(self, address: u32) -> Self {
         self.word(0x4EF9).long(address)
     }
 
     /// `bra.s *`: park the CPU.
-    pub fn branch_to_self(self) -> Self {
+    pub(crate) fn branch_to_self(self) -> Self {
         self.word(0x60FE)
     }
 
     /// `rte`
-    pub fn return_from_exception(self) -> Self {
+    pub(crate) fn return_from_exception(self) -> Self {
         self.word(0x4E73)
     }
 
-    pub fn bytes(&self) -> Vec<u8> {
+    pub(crate) fn bytes(&self) -> Vec<u8> {
         self.words
             .iter()
             .flat_map(|word| word.to_be_bytes())
@@ -166,17 +166,17 @@ impl Program {
     }
 }
 
-pub const PROGRAM_ADDRESS: u32 = 0x1000;
-pub const SAMPLE_ADDRESS: u32 = 0x2000;
+pub(crate) const PROGRAM_ADDRESS: u32 = 0x1000;
+pub(crate) const SAMPLE_ADDRESS: u32 = 0x2000;
 
 /// One square-wave cycle: four bytes high, four low (signed 8-bit).
-pub const SQUARE_WAVE: [u8; 8] = [0x40, 0x40, 0x40, 0x40, 0xC0, 0xC0, 0xC0, 0xC0];
+pub(crate) const SQUARE_WAVE: [u8; 8] = [0x40, 0x40, 0x40, 0x40, 0xC0, 0xC0, 0xC0, 0xC0];
 
 /// Colour clocks each sample byte is held for.
-pub const SQUARE_WAVE_PERIOD: u16 = 200;
+pub(crate) const SQUARE_WAVE_PERIOD: u16 = 200;
 
 /// Register writes that start `channel` looping `SQUARE_WAVE` by DMA.
-pub fn start_square_wave(program: Program, channel: Channel, volume: u16) -> Program {
+pub(crate) fn start_square_wave(program: Program, channel: Channel, volume: u16) -> Program {
     let length_in_words = (SQUARE_WAVE.len() / 2) as u16;
     program
         .move_long_to_absolute(SAMPLE_ADDRESS, register::audio_location(channel))
@@ -190,7 +190,7 @@ pub fn start_square_wave(program: Program, channel: Channel, volume: u16) -> Pro
 }
 
 /// Peak and trough of a stretch of one stereo side; `None` if empty.
-pub fn extremes(samples: &[i16]) -> Option<(i16, i16)> {
+pub(crate) fn extremes(samples: &[i16]) -> Option<(i16, i16)> {
     samples
         .iter()
         .copied()
@@ -201,7 +201,7 @@ pub fn extremes(samples: &[i16]) -> Option<(i16, i16)> {
 }
 
 /// Frame indices where the signal goes from negative to non-negative.
-pub fn rising_edges(samples: &[i16]) -> Vec<usize> {
+pub(crate) fn rising_edges(samples: &[i16]) -> Vec<usize> {
     samples
         .windows(2)
         .enumerate()
@@ -211,7 +211,7 @@ pub fn rising_edges(samples: &[i16]) -> Vec<usize> {
 }
 
 /// The peak of each run of positive samples.
-pub fn positive_peaks(samples: &[i16]) -> Vec<i16> {
+pub(crate) fn positive_peaks(samples: &[i16]) -> Vec<i16> {
     samples
         .split(|sample| *sample <= 0)
         .filter_map(|run| run.iter().copied().max())

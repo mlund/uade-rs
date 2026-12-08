@@ -1,7 +1,19 @@
+[workspace]
+members = [".", "xtask"]
+
+[workspace.package]
+edition = "2024"
+# 1.85 for edition 2024; 1.87 for `is_multiple_of`. Also makes the
+# allow_attributes lints effective (they need #[expect], 1.81+).
+rust-version = "1.87"
+license = "GPL-2.0-or-later"
+
 [package]
 name = "uade-core"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 emu198x-commodore-paula-8364 = { version = "0.7.1", default-features = false }
@@ -10,13 +22,24 @@ m68k = { version = "0.18.4", default-features = false }
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 
-[lints.rust]
+[lints]
+workspace = true
+
+[workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
+unreachable_pub = "warn"
 
-[lints.clippy]
+[workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+undocumented_unsafe_blocks = "deny"
 indexing_slicing = "warn"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
 allow_attributes = "deny"
+allow_attributes_without_reason = "deny"

@@ -1,0 +1,29 @@
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = [
+  "GPL-2.0-or-later", "GPL-2.0",
+  "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib",
+]
+confidence-threshold = 0.9
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+# The core must build for wasm32: m68k's JIT pulls in Cranelift, which
+# cannot target it.
+[[bans.features]]
+crate = "m68k"
+deny = ["jit", "jit-poll-loops"]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
