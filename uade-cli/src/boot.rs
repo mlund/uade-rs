@@ -41,6 +41,12 @@ pub(crate) fn boot(files: &UadeFiles, request: &Request<'_>) -> Result<Booted, S
     let module = std::fs::read(request.module).map_err(|error| format!("{shown}: {error}"))?;
     let catalog = player_catalog(files)?;
     let name = request.module.to_string_lossy();
+    let module_directory = request
+        .module
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let mut companions = DiskCompanions::new(files.clone(), module_directory);
     let (player_name, mut options) = match request.player {
         // A player eagleplayer.conf does not list still plays, with defaults.
         Some(chosen) => match catalog.player(chosen) {
@@ -49,7 +55,7 @@ pub(crate) fn boot(files: &UadeFiles, request: &Request<'_>) -> Result<Booted, S
         },
         None => {
             let detection = catalog
-                .detect(&module, &name)
+                .detect_with_companions(&module, &name, &mut companions)
                 .map_err(|why| format!("{shown}: {why}"))?;
             (
                 detection.player.name().to_owned(),
@@ -72,11 +78,6 @@ pub(crate) fn boot(files: &UadeFiles, request: &Request<'_>) -> Result<Booted, S
             .read(UadeFile::Player(&player_name))
             .ok_or_else(|| format!("player {player_name} not found"))?
     };
-    let module_directory = request
-        .module
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
     let song = Song::boot(
         SongFiles {
             score: &score,
@@ -85,7 +86,7 @@ pub(crate) fn boot(files: &UadeFiles, request: &Request<'_>) -> Result<Booted, S
             name: &name,
         },
         &options,
-        DiskCompanions::new(files.clone(), module_directory),
+        companions,
     )
     .map_err(|error| format!("{shown}: {player_name}: {error}"))?;
     Ok(Booted {

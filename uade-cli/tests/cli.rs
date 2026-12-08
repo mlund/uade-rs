@@ -32,6 +32,10 @@ fn uade_rs(uade_dir: &Path, arguments: &[&str]) -> std::io::Result<Output> {
         .output()
 }
 
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
@@ -88,7 +92,7 @@ fn detect_names_each_module_and_fails_for_unknown_ones() -> std::io::Result<()> 
     let unknown = unknown.to_string_lossy().into_owned();
 
     let output = uade_rs(&root, &["detect", &known, &unknown])?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout(&output);
     assert!(
         stdout.contains(&format!("{known}: AbyssHighestExperience")),
         "{stdout}"
@@ -101,13 +105,43 @@ fn detect_names_each_module_and_fails_for_unknown_ones() -> std::io::Result<()> 
     std::fs::remove_dir_all(root)
 }
 
+// A Startrekker module is AudioSculpture when a sound file lies beside it.
+#[test]
+fn detect_looks_beside_startrekker_modules() -> std::io::Result<()> {
+    let root = stand_in_uade("siblings")?;
+    std::fs::write(
+        root.join("eagleplayer.conf"),
+        "AudioSculpture\tprefixes=mod_adsc4\nStartrekker\tprefixes=mod_flt4\n",
+    )?;
+    let module = root.join("song.mod");
+    let mut bytes = vec![0; 0x43C];
+    bytes.splice(0x438.., *b"FLT4");
+    std::fs::write(&module, bytes)?;
+    let module = module.to_string_lossy().into_owned();
+
+    let before = uade_rs(&root, &["detect", &module])?;
+    std::fs::write(root.join("song.mod.nt"), b"")?;
+    let after = uade_rs(&root, &["detect", &module])?;
+    assert!(
+        stdout(&before).contains(": Startrekker"),
+        "{}",
+        stdout(&before)
+    );
+    assert!(
+        stdout(&after).contains(": AudioSculpture"),
+        "{}",
+        stdout(&after)
+    );
+    std::fs::remove_dir_all(root)
+}
+
 #[test]
 fn players_lists_the_player_files() -> std::io::Result<()> {
     let root = stand_in_uade("players")?;
     std::fs::write(root.join("players/SomePlayer"), b"")?;
     let output = uade_rs(&root, &["players"])?;
     assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "SomePlayer\n");
+    assert_eq!(stdout(&output), "SomePlayer\n");
     std::fs::remove_dir_all(root)
 }
 

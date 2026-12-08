@@ -5,7 +5,7 @@
 
 mod magic;
 
-use crate::{Filter, Panning, SongOptions};
+use crate::{CompanionFiles, CompanionPath, Filter, Panning, SongOptions};
 use magic::Magic;
 
 /// UADE ignores name parts this long or longer.
@@ -274,21 +274,47 @@ impl PlayerCatalog {
     ///
     /// [`NotDetected`] says why there is no player.
     pub fn detect(&self, module: &[u8], file_name: &str) -> Result<Detection<'_>, NotDetected> {
+        self.detect_with_companions(module, file_name, &mut ())
+    }
+
+    /// As [`detect`](Self::detect), asking `companions` about files beside
+    /// the module where UADE looks at them, as [`CompanionPath::Module`]
+    /// paths: `file_name` plus a suffix. Only Startrekker modules ask, for
+    /// the sound file that makes them AudioSculpture.
+    ///
+    /// # Errors
+    ///
+    /// [`NotDetected`] says why there is no player.
+    pub fn detect_with_companions(
+        &self,
+        module: &[u8],
+        file_name: &str,
+        companions: &mut impl CompanionFiles,
+    ) -> Result<Detection<'_>, NotDetected> {
         if module.is_empty() {
             return Err(NotDetected::Unknown);
         }
-        match magic::identify(module) {
+        let tag = match magic::identify(module) {
             Some(Magic::Rejected) => return Err(NotDetected::NotMusic),
             Some(Magic::Packed) => return Err(NotDetected::Packed),
-            Some(Magic::Format(tag)) => {
-                if let Some(player) = self.claiming(tag) {
-                    return Ok(Detection {
-                        player,
-                        by: DetectedBy::Content,
-                    });
-                }
+            Some(Magic::Format(tag)) => Some(tag),
+            Some(Magic::Beside {
+                suffixes,
+                present,
+                absent,
+            }) => {
+                let beside = suffixes.iter().any(|suffix| {
+                    companions.exists(CompanionPath::Module(&format!("{file_name}{suffix}")))
+                });
+                Some(if beside { present } else { absent })
             }
-            None => {}
+            None => None,
+        };
+        if let Some(player) = tag.and_then(|tag| self.claiming(tag)) {
+            return Ok(Detection {
+                player,
+                by: DetectedBy::Content,
+            });
         }
         let base_name = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
         let (prefix, _) = base_name.split_once('.').ok_or(NotDetected::Unknown)?;

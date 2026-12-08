@@ -9,7 +9,11 @@ mod common;
 
 use common::uade_file;
 use proptest::prelude::*;
-use uade_core::{DetectedBy, Filter, NotDetected, Panning, PlayerCatalog, PlayerSetting};
+use std::collections::BTreeMap;
+use uade_core::{
+    CompanionFiles, CompanionPath, DetectedBy, Filter, NotDetected, Panning, PlayerCatalog,
+    PlayerSetting,
+};
 
 /// Lines from UADE's eagleplayer.conf, plus a content-only player.
 const CONF: &str = "\
@@ -380,9 +384,50 @@ fn filter_and_panning_words_combine_as_uade_flags() {
 
 /// Each content tag as a player of the same name, so a test sees which
 /// rule matched.
-const TAGS: [&str; 18] = [
-    "MOD_PC", "SOG", "JPO", "SA_old", "SA", "MON", "FRED", "MA", "SA-P", "DW", "MMD3", "OCTAMED",
-    "MED", "MUG", "MUG2", "SYN", "APS", "ICE",
+const TAGS: &[&str] = &[
+    "MOD_PC",
+    "SOG",
+    "JPO",
+    "SA_old",
+    "SA",
+    "MON",
+    "FRED",
+    "MA",
+    "SA-P",
+    "DW",
+    "MMD3",
+    "OCTAMED",
+    "MED",
+    "MUG",
+    "MUG2",
+    "SYN",
+    "APS",
+    "ICE",
+    "SID1",
+    "TRONIC",
+    "CUST",
+    "TFHD1.5",
+    "TFHDPro",
+    "TFHD7V",
+    "MDAT",
+    "TFMX1.5",
+    "TFMX7V",
+    "MDST",
+    "MOD_NTK",
+    "MOD_NTK1",
+    "MOD_NTK2",
+    "MOD_FLT4",
+    "MOD_FLT8",
+    "MOD",
+    "MOD_NTKAMP",
+    "MOD_COMP",
+    "MOD_DOC",
+    "MOD15",
+    "MOD15_UST",
+    "MOD15_MST",
+    "MOD15_ST-IV",
+    "SKT",
+    "RJ",
 ];
 
 /// The tag the content alone gives, if any.
@@ -397,6 +442,17 @@ fn content_tag(file: &[u8]) -> Option<String> {
         .ok()
         .filter(|detection| detection.by == DetectedBy::Content)
         .map(|detection| detection.player.name().to_owned())
+}
+
+/// A file just long enough for `marker` at $438.
+fn marked(marker: &[u8]) -> Vec<u8> {
+    file_of(0x43C, &[(0x438, marker)])
+}
+
+/// [`file_of`] with `base` pieces written before `pieces`.
+fn file_over(length: usize, base: &[(usize, &[u8])], pieces: &[(usize, &[u8])]) -> Vec<u8> {
+    let all: Vec<(usize, &[u8])> = base.iter().chain(pieces).copied().collect();
+    file_of(length, &all)
 }
 
 /// A zero file of `length` bytes with `pieces` written in.
@@ -649,5 +705,684 @@ fn other_ids_are_checked_exactly() {
     assert_ne!(
         catalog.detect(&xpk(8, b"NUKE"), "x").err(),
         Some(NotDetected::Packed)
+    );
+}
+
+// amifilemagic.c sid1test: a `lea` to the SidMon credit, or Kyzer's code
+// signatures.
+#[test]
+fn sidmon_is_found_by_its_credit_or_code() {
+    const CREDIT: &[u8] = b" SID-MON BY R.v.VLIET  (c) 1988 ";
+    const SCX: &[u8] = b" Ripped with SCX Ripper ";
+    // `lea credit(pc)` at `at`; the credit lies at at + 2 + displacement.
+    let lea = |at: usize, credit: &[u8], length: usize| {
+        file_of(
+            length,
+            &[(at, &[0x41, 0xFA, 0x00, 0x10]), (at + 0x12, credit)],
+        )
+    };
+    let with_text = |return_op: [u8; 2]| {
+        file_of(
+            0x260,
+            &[
+                (0, &[0x08, 0xF9, 0, 1, 0, 0xBB, 0x41, 0xFA]),
+                (0x25C, &return_op),
+            ],
+        )
+    };
+    let without_text = |last: u8| {
+        file_of(
+            0x40,
+            &[
+                (0, &[0x41, 0xFA]),
+                (4, &[0xD1, 0xE8, 0xFF, 0xD4, 0x43, 0xFA]),
+                (12, &[0x22, last]),
+            ],
+        )
+    };
+    assert_tags(&[
+        (Some("SID1"), lea(0, CREDIT, 0x200)),
+        (Some("SID1"), lea(0, SCX, 0x200)),
+        (Some("SID1"), lea(0x100, CREDIT, 0x200)),
+        (None, lea(0x102, CREDIT, 0x200)),
+        (None, lea(0, &CREDIT[1..], 0x200)),
+        // The credit must start 32 bytes before the end, even the short one.
+        (Some("SID1"), lea(0, SCX, 0x33)),
+        (None, lea(0, SCX, 0x32)),
+        // Files under 32 bytes skip that check, as UADE's unsigned sum wraps.
+        (
+            Some("SID1"),
+            file_over(28, &[(0, &[0x41, 0xFA, 0x00, 0x02]), (4, SCX)], &[]),
+        ),
+        (Some("SID1"), with_text([0x4E, 0x75])),
+        (Some("SID1"), with_text([0x4E, 0x79])),
+        (None, with_text([0x4E, 0x74])),
+        (Some("SID1"), without_text(0x88)),
+        (None, without_text(0x89)),
+    ]);
+}
+
+// amifilemagic.c tronictest: four sizes lead to a table whose first entry
+// points at the player's signature.
+#[test]
+fn tronic_is_found_through_its_tables() {
+    // Sizes all zero: the table is at $10; its entry `entry` points on.
+    let tronic = |sizes: &[u8], entry: u8, length: usize| {
+        file_of(
+            length,
+            &[
+                (2, sizes),
+                (0x11, &[entry]),
+                (0x24, &[0x00, 0x58, 0x00, 0xB0]),
+            ],
+        )
+    };
+    assert_tags(&[
+        (Some("TRONIC"), tronic(&[], 0x10, 0x40)),
+        // An odd table or entry is refused, as the player's `btst #0` does.
+        (None, tronic(&[0, 1], 0x10, 0x40)),
+        (None, tronic(&[], 0x11, 0x40)),
+        // Both must lie inside the file.
+        (Some("TRONIC"), tronic(&[], 0x10, 0x29)),
+        (None, tronic(&[], 0x10, 0x28)),
+        (
+            None,
+            file_of(0x40, &[(0x11, &[0x10]), (0x24, &[0x00, 0x58, 0x00, 0xB1])]),
+        ),
+    ]);
+}
+
+// amifilemagic.c: a hunk file whose code names Delirium and points at its
+// tags.
+#[test]
+fn custom_players_are_hunk_files_with_delirium_tags() {
+    const HUNK: &[u8] = &[0, 0, 3, 0xF3];
+    // First hunk at $1C; `mark` at $1C + `at`; tags 8 bytes past the offset.
+    let custom = |mark: &[u8], at: usize, tag: &[u8]| {
+        let offset = [0, 0x20 + u8::try_from(at).unwrap_or(0)];
+        file_of(
+            0x100,
+            &[
+                (0, HUNK),
+                (0x1C + at, mark),
+                (0x1C + at + 10, &offset),
+                (0x1C + 0x20 + at + 8, tag),
+            ],
+        )
+    };
+    let tag: &[u8] = &[0x80, 0x00, 0x44, 0x55];
+    assert_tags(&[
+        (Some("CUST"), custom(b"DELIRIUM", 0, tag)),
+        (Some("CUST"), custom(b"DELIRIUM", 0x3F, tag)),
+        (None, custom(b"DELIRIUM", 0x40, tag)),
+        // As UADE: any one letter of "DELI" in its place is enough.
+        (Some("CUST"), custom(b"xxxI", 0, tag)),
+        (None, custom(b"DELIRIUM", 0, &[0x80, 0x00, 0x44, 0x56])),
+        // Short files skip the end checks, as UADE's unsigned sums wrap.
+        (
+            Some("CUST"),
+            file_of(0x28, &[(0, HUNK), (0x1C, b"D"), (0x20, tag)]),
+        ),
+        // A hunk file is never anything else.
+        (None, file_of(0x100, &[(0, HUNK), (0x100 - 4, b"PWR.")])),
+    ]);
+}
+
+/// A file starting with `header` that passes TFMX's size check.
+fn tfmx_of(header: &[u8], pieces: &[(usize, &[u8])]) -> Vec<u8> {
+    file_over(0x1800, &[(0, header)], pieces)
+}
+
+// amifilemagic.c tfmxtest: one-file TFHD versions.
+#[test]
+fn tfmx_single_files_name_their_version() {
+    assert_tags(&[
+        (Some("TFHD1.5"), tfmx_of(b"TFHD", &[(8, &[1])])),
+        (Some("TFHDPro"), tfmx_of(b"TFHD", &[(8, &[2])])),
+        (Some("TFHD7V"), tfmx_of(b"TFHD", &[(8, &[3])])),
+        (None, tfmx_of(b"TFHD", &[(8, &[4])])),
+        (Some("TFHD1.5"), file_of(0x209, &[(0, b"TFHD"), (8, &[1])])),
+        (None, file_of(0x208, &[(0, b"TFHD"), (8, &[1])])),
+    ]);
+}
+
+// amifilemagic.c tfmxtest: TFMX 1.x songs by their empty first text line,
+// less the known TFMX Pro songs among them.
+#[test]
+fn tfmx_one_songs_are_told_from_pro() {
+    let empty: (usize, &[u8]) = (16, b"(Empty)         ");
+    assert_tags(&[
+        (Some("TFMX1.5"), tfmx_of(b"TFMX-SONG ", &[empty])),
+        (Some("TFMX1.5"), tfmx_of(b"TFMX_SONG ", &[empty])),
+        (Some("TFMX1.5"), tfmx_of(b"tfmxsong\0\0\0\x02", &[empty])),
+        (
+            Some("TFMX1.5"),
+            tfmx_of(b"TFMX-SONG ", &[(16, b"0=endgegner     ")]),
+        ),
+        (
+            Some("TFMX1.5"),
+            tfmx_of(b"TFMX-SONG ", &[(16, b"Date : 14.10.90 ")]),
+        ),
+        // Rock 'n Roll: a space at 4 is enough.
+        (Some("TFMX1.5"), tfmx_of(b"TFMX \0\0\x01", &[])),
+        // Data where 1.x has none: Pro.
+        (Some("MDAT"), tfmx_of(b"TFMX-SONG ", &[empty, (467, &[1])])),
+        // Known Pro songs.
+        (
+            Some("MDAT"),
+            tfmx_of(b"TFMX-SONG ", &[empty, (14, &[0x0E, 0x60])]),
+        ),
+        (
+            Some("MDAT"),
+            tfmx_of(
+                b"TFMX-SONG ",
+                &[empty, (14, &[0x08, 0x60]), (4644, &[0x09, 0x0C])],
+            ),
+        ),
+        (
+            Some("TFMX1.5"),
+            tfmx_of(b"TFMX-SONG ", &[empty, (14, &[0x08, 0x60])]),
+        ),
+        (
+            Some("MDAT"),
+            tfmx_of(
+                b"TFMX-SONG ",
+                &[empty, (14, &[0x0B, 0x20]), (5120, &[0x8C, 0x26])],
+            ),
+        ),
+        (
+            Some("MDAT"),
+            tfmx_of(
+                b"TFMX-SONG ",
+                &[empty, (14, &[0x09, 0x20]), (3876, &[0x93, 0x05])],
+            ),
+        ),
+    ]);
+}
+
+// amifilemagic.c tfmxtest: 7-voice songs, by known headers or a trackstep
+// command; ST songs by instrument data.
+#[test]
+fn tfmx_seven_voice_and_st_songs_are_found() {
+    let song = |pieces: &[(usize, &[u8])]| tfmx_of(b"TFMX-SONG ", pieces);
+    let seven_voices: &[u8] = &[0xEF, 0xFE, 0x00, 0x03, 0xFF, 0x00, 0x00];
+    assert_tags(&[
+        (
+            Some("TFMX7V"),
+            song(&[
+                (0x0E, &[0x08, 0xB0]),
+                (0x140, &[0x00, 0x0B]),
+                (0x1D2, &[0x02, 0x00]),
+                (0x200, &[0xFF, 0, 0, 0, 0x01, 0xF4, 0xFF, 0x00]),
+            ]),
+        ),
+        (
+            Some("TFMX7V"),
+            song(&[
+                (0x0E, &[0x0A, 0xB0]),
+                (0x140, &[0x00, 0x15]),
+                (0x1D2, &[0x02, 0x00]),
+                (0x200, &[0xEF, 0xFE, 0, 3, 0, 0x0D, 0, 0]),
+            ]),
+        ),
+        (
+            Some("TFMX7V"),
+            song(&[
+                (0x0E, &[0x0B, 0x00]),
+                (0x140, &[0x00, 0x16]),
+                (0x1D2, &[0x02, 0x00]),
+                (0x200, &[0xEF, 0xFE, 0, 3, 0, 0x0D, 0, 0]),
+            ]),
+        ),
+        // Subsong 0's tracksteps run from $800 (unpacked) to $810.
+        (
+            Some("TFMX7V"),
+            song(&[(0x141, &[1]), (0x804, seven_voices)]),
+        ),
+        (Some("MDAT"), song(&[(0x141, &[1]), (0x810, seven_voices)])),
+        // The last subsong slot, $13C: steps from $800 + 2·16.
+        (
+            Some("TFMX7V"),
+            song(&[(0x13D, &[2]), (0x17D, &[3]), (0x820, seven_voices)]),
+        ),
+        // Packed: tracksteps at the offset given at $1D0.
+        (
+            Some("TFMX7V"),
+            song(&[
+                (0x1D0, &[0, 0, 0x09, 0]),
+                (0x141, &[1]),
+                (0x900, seven_voices),
+            ]),
+        ),
+        // ST: an instrument byte over 63, instruments found through $600.
+        (
+            Some("MDST"),
+            song(&[
+                (0x7FC, &[0, 0, 0x07, 0x10]),
+                (0x600, &[0, 0, 0x07, 0]),
+                (0x70C, &[64]),
+            ]),
+        ),
+        (
+            Some("MDAT"),
+            song(&[
+                (0x7FC, &[0, 0, 0x07, 0x10]),
+                (0x600, &[0, 0, 0x07, 0]),
+                (0x70C, &[63]),
+            ]),
+        ),
+        // Packed: the table and its end given at $1D8 and $1D4.
+        (
+            Some("MDST"),
+            song(&[
+                (0x1D4, &[0, 0, 0x0A, 0x10]),
+                (0x1D8, &[0, 0, 0x09, 0]),
+                (0x900, &[0, 0, 0x0A, 0]),
+                (0xA00, &[64]),
+            ]),
+        ),
+        (Some("MDAT"), song(&[])),
+        // A start up to 6 bytes before the file still scans, as in UADE.
+        (
+            Some("TFMX7V"),
+            song(&[
+                (0x1D0, &[0xFF, 0xFF, 0xFF, 0xFC]),
+                (0x141, &[2]),
+                (12, seven_voices),
+            ]),
+        ),
+        // Pro is only UADE's fallback: later rules may still match the
+        // song's text.
+        (Some("SKT"), song(&[(0x100, b"SKYT")])),
+        (Some("RJ"), song(&[(0x26, b"JOSEPH")])),
+    ]);
+}
+
+/// Sample fields: length (words), finetune, volume, repeat, repeat length.
+type SampleFields = [u8; 8];
+
+/// `file` with samples `numbers` given `fields`.
+fn with_samples(
+    mut file: Vec<u8>,
+    numbers: std::ops::Range<usize>,
+    fields: SampleFields,
+) -> Vec<u8> {
+    for number in numbers {
+        let at = 42 + 30 * number;
+        if let Some(slot) = file.get_mut(at..at + 8) {
+            slot.copy_from_slice(&fields);
+        }
+    }
+    file
+}
+
+/// A row of pattern data: period, effect, argument.
+fn row(period: u16, effect: u8, argument: u8) -> [u8; 4] {
+    let [high, low] = period.to_be_bytes();
+    [high, low, effect, argument]
+}
+
+const SONG_LENGTH_31: usize = 0x3B6;
+const RESTART_31: usize = 0x3B7;
+const PATTERN_TABLE_31: usize = 0x3B8;
+/// Where UADE's pattern scan starts: at the marker, 4 bytes early.
+const SCAN_31: usize = 0x438;
+
+/// An M.K. module whose pattern table names pattern 1, so one pattern is
+/// scanned.
+fn protracker(pieces: &[(usize, &[u8])]) -> Vec<u8> {
+    file_over(
+        0x1000,
+        &[(0x438, b"M.K."), (PATTERN_TABLE_31, &[1])],
+        pieces,
+    )
+}
+
+// amifilemagic.c mod32check: markers that decide alone.
+#[test]
+fn tracker_markers_name_their_tracker() {
+    assert_tags(&[
+        (Some("MOD_NTKAMP"), marked(b"M&K!")),
+        (Some("MOD_NTKAMP"), marked(b"FEST")),
+        (Some("MOD"), marked(b"M!K!")),
+        (Some("MOD_NTK2"), marked(b"N.T.")),
+        // UADE picks AudioSculpture when a .as or .nt file lies beside the
+        // module; the core cannot look, so it is always Startrekker.
+        (Some("MOD_FLT4"), marked(b"FLT4")),
+        (Some("MOD_FLT4"), marked(b"EXO4")),
+        (Some("MOD_FLT8"), marked(b"FLT8")),
+        (Some("MOD_FLT8"), marked(b"EXO8")),
+        (None, file_of(0x43B, &[(0x438, b"M!K")])),
+    ]);
+}
+
+// amifilemagic.c mod32check: an M.K. module with no effects, loops or
+// restart is NoiseTracker 1.x; samples and the pattern table must be sane.
+#[test]
+fn protracker_modules_need_sane_headers() {
+    let sample = |fields: SampleFields| with_samples(protracker(&[]), 30..31, fields);
+    assert_tags(&[
+        (Some("MOD_NTK"), protracker(&[])),
+        // Scanned as a row, as UADE does: ".M.K" reads as effect E4B.
+        (Some("MOD_COMP"), protracker(&[(0x438, b".M.K")])),
+        (
+            Some("MOD_NTK"),
+            protracker(&[(PATTERN_TABLE_31 + 127, &[100])]),
+        ),
+        (None, protracker(&[(PATTERN_TABLE_31 + 127, &[101])])),
+        (Some("MOD_NTK"), sample([0, 0, 0, 64, 0, 0, 0, 0])),
+        (None, sample([0, 0, 0, 65, 0, 0, 0, 0])),
+        (None, sample([0, 0, 16, 0, 0, 0, 0, 0])),
+        // A loop past the sample's end: an old tracker counting in bytes.
+        (Some("MOD_DOC"), sample([0, 1, 0, 0, 0, 1, 0, 1])),
+        (Some("MOD_NTK"), sample([0, 2, 0, 0, 0, 1, 0, 1])),
+        // Needs the marker in full.
+        (None, file_of(0x43B, &[(0x438, b"M.K")])),
+    ]);
+}
+
+// amifilemagic.c mod32check: ProTracker by its restart byte $7F or
+// extended effects; compatible trackers by other restart values and
+// effects.
+#[test]
+fn protracker_is_told_from_compatible_trackers() {
+    let looped = |restart: u8| {
+        with_samples(
+            protracker(&[(RESTART_31, &[restart])]),
+            0..31,
+            [0, 0, 0, 0, 0, 0, 0, 1],
+        )
+    };
+    let effect = |at: usize, effect: u8, argument: u8, restart: u8| {
+        protracker(&[(at, &row(0, effect, argument)), (RESTART_31, &[restart])])
+    };
+    let second_row = SCAN_31 + 4;
+    assert_tags(&[
+        (Some("MOD"), looped(0x7F)),
+        (Some("MOD_NTK"), protracker(&[(RESTART_31, &[0x7F])])),
+        (Some("MOD_COMP"), protracker(&[(RESTART_31, &[0x80])])),
+        // Finetune or E1x-EFx: ProTracker if the restart byte says so.
+        (
+            Some("MOD_COMP"),
+            with_samples(protracker(&[]), 0..1, [0, 0, 15, 0, 0, 0, 0, 0]),
+        ),
+        (
+            Some("MOD"),
+            with_samples(
+                protracker(&[(RESTART_31, &[0x78])]),
+                0..1,
+                [0, 0, 1, 0, 0, 0, 0, 0],
+            ),
+        ),
+        (Some("MOD_COMP"), effect(second_row, 0xE, 0x10, 0)),
+        (Some("MOD"), effect(second_row, 0xE, 0xF0, 0x7F)),
+        (Some("MOD_NTK"), effect(second_row, 0xE, 0x0F, 0)),
+        // One-shot samples, with no other sign.
+        (
+            Some("MOD_COMP"),
+            with_samples(protracker(&[]), 0..1, [0, 1, 0, 0, 0, 0, 0, 0]),
+        ),
+        (Some("MOD_COMP"), effect(second_row, 0x5, 0, 0)),
+        (Some("MOD_COMP"), effect(second_row, 0x6, 0, 0)),
+        (Some("MOD_COMP"), effect(second_row, 0x7, 0, 0)),
+        (Some("MOD_COMP"), effect(second_row, 0x9, 0, 0)),
+        (Some("MOD_NTK"), effect(second_row, 0x8, 0, 0)),
+        // Speeds over $1F are BPM.
+        (Some("MOD_COMP"), effect(second_row, 0xF, 0x20, 0)),
+        (Some("MOD_NTK"), effect(second_row, 0xF, 0x1F, 0)),
+        // The scan covers one pattern from the marker on.
+        (Some("MOD_COMP"), effect(SCAN_31 + 1020, 0x5, 0, 0)),
+        (Some("MOD_NTK"), effect(SCAN_31 + 1024, 0x5, 0, 0)),
+    ]);
+}
+
+// amifilemagic.c mod32check: NoiseTracker 1.2 restarts inside the song
+// with one empty sample.
+#[test]
+fn noisetracker_one_two_restarts_inside_the_song() {
+    let song = |restart: u8| {
+        with_samples(
+            protracker(&[(SONG_LENGTH_31, &[2]), (RESTART_31, &[restart])]),
+            1..31,
+            [0, 0, 0, 0, 0, 0, 0, 1],
+        )
+    };
+    assert_tags(&[
+        (Some("MOD_NTK1"), song(1)),
+        (Some("MOD_NTK1"), song(2)),
+        (Some("MOD_COMP"), song(3)),
+    ]);
+}
+
+// amifilemagic.c mod32check: more than one period out of the Amiga's
+// range means a PC tracker, unless one is wild enough to be something else.
+#[test]
+fn pc_periods_mean_a_pc_tracker() {
+    let rows = |periods: &[u16]| {
+        let rows: Vec<[u8; 4]> = periods.iter().map(|&period| row(period, 0, 0)).collect();
+        protracker(&[(SCAN_31 + 4, &rows.concat())])
+    };
+    assert_tags(&[
+        (Some("MOD_PC"), rows(&[100, 900])),
+        (Some("MOD_NTK"), rows(&[113, 856])),
+        (Some("MOD_NTK"), rows(&[100])),
+        (Some("MOD_NTK"), rows(&[100, 900, 56])),
+        (Some("MOD_NTK"), rows(&[100, 900, 1713])),
+        (Some("MOD_PC"), rows(&[100, 900, 57, 1712])),
+    ]);
+}
+
+const SONG_LENGTH_15: usize = 0x1D6;
+const RESTART_15: usize = 0x1D7;
+const PATTERN_TABLE_15: usize = 472;
+const PATTERNS_15: usize = 600;
+
+/// A 15-sample module of one pattern and no samples, sized as UADE needs.
+fn soundtracker(length: usize, pieces: &[(usize, &[u8])]) -> Vec<u8> {
+    file_over(
+        length,
+        &[(SONG_LENGTH_15, &[1]), (PATTERN_TABLE_15, &[1])],
+        pieces,
+    )
+}
+
+/// The smallest UADE takes: one pattern table entry beyond the header.
+const SMALLEST_15: usize = 2652;
+
+// amifilemagic.c mod15check: a 15-sample module must be the size its
+// header gives, give or take 100 bytes.
+#[test]
+fn soundtracker_modules_must_fit_their_size() {
+    let plain = |length: usize| soundtracker(length, &[]);
+    // Two patterns' worth by the table, and 200 bytes of sample.
+    let sized =
+        |length: usize| with_samples(soundtracker(length, &[]), 0..1, [0, 100, 0, 0, 0, 0, 0, 0]);
+    assert_tags(&[
+        (Some("MOD15_UST"), plain(SMALLEST_15)),
+        (None, plain(SMALLEST_15 - 1)),
+        (Some("MOD15_UST"), sized(2848)),
+        (None, sized(2847)),
+        (Some("MOD15_UST"), sized(2948)),
+        (None, sized(2949)),
+        (None, soundtracker(SMALLEST_15, &[(SONG_LENGTH_15, &[0])])),
+        (
+            Some("MOD15_UST"),
+            soundtracker(SMALLEST_15, &[(SONG_LENGTH_15, &[0x80])]),
+        ),
+        (
+            None,
+            soundtracker(SMALLEST_15, &[(SONG_LENGTH_15, &[0x81])]),
+        ),
+        (None, soundtracker(SMALLEST_15, &[(0x1F3, &[1])])),
+        (
+            Some("MOD15_UST"),
+            soundtracker(66_136, &[(PATTERN_TABLE_15, &[63])]),
+        ),
+        (None, soundtracker(67_160, &[(PATTERN_TABLE_15, &[64])])),
+        (
+            None,
+            with_samples(plain(SMALLEST_15), 14..15, [0, 0, 1, 65, 0, 0, 0, 0]),
+        ),
+        (
+            Some("MOD15_UST"),
+            with_samples(plain(SMALLEST_15), 14..15, [0, 0, 0, 65, 0, 0, 0, 0]),
+        ),
+        (
+            None,
+            soundtracker(
+                SMALLEST_15,
+                &[
+                    (PATTERNS_15 + 4, &row(100, 0, 0)),
+                    (PATTERNS_15 + 8, &row(900, 0, 0)),
+                ],
+            ),
+        ),
+    ]);
+}
+
+// amifilemagic.c mod15check: the Soundtracker by the effects it uses.
+#[test]
+fn soundtrackers_are_told_by_their_effects() {
+    let effects = |list: &[(u8, u8)]| {
+        let rows: Vec<[u8; 4]> = list
+            .iter()
+            .map(|&(effect, argument)| row(0, effect, argument))
+            .collect();
+        soundtracker(SMALLEST_15, &[(PATTERNS_15 + 4, &rows.concat())])
+    };
+    assert_tags(&[
+        (Some("MOD15_ST-IV"), effects(&[(0x5, 0)])),
+        (Some("MOD15_ST-IV"), effects(&[(0x9, 0)])),
+        (Some("MOD15_UST"), effects(&[(0xA, 0)])),
+        (Some("MOD15_MST"), effects(&[(0xC, 0)])),
+        (Some("MOD15"), effects(&[(0xC, 0), (0xA, 0)])),
+        (Some("MOD15"), effects(&[(0xC, 0), (0xB, 0)])),
+        (Some("MOD15"), effects(&[(0xD, 0)])),
+        (Some("MOD15_ST-IV"), effects(&[(0xD, 1)])),
+        (Some("MOD15_MST"), effects(&[(0xE, 0x0F)])),
+        (Some("MOD15_UST"), effects(&[(0xE, 0x10)])),
+        (Some("MOD15_MST"), effects(&[(0xF, 0x20)])),
+        (Some("MOD15_MST"), effects(&[(0xF, 0x1F)])),
+        (Some("MOD15"), effects(&[(0xC, 0), (0x1, 0x0F)])),
+        (Some("MOD15"), effects(&[(0xC, 0), (0x2, 0x0F)])),
+        (Some("MOD15_MST"), effects(&[(0xC, 0), (0x2, 0x0E)])),
+        (Some("MOD15"), effects(&[(0x1, 0x1E)])),
+        (Some("MOD15"), effects(&[(0x2, 0x01)])),
+        (Some("MOD15_UST"), effects(&[(0x1, 0x1F)])),
+        (Some("MOD15_UST"), effects(&[(0x2, 0x20)])),
+        (Some("MOD15"), effects(&[(0x0, 1), (0x0, 1), (0x0, 1)])),
+        (Some("MOD15_UST"), effects(&[(0x0, 1), (0x0, 1)])),
+    ]);
+}
+
+// amifilemagic.c mod15check: with no effects, Master Soundtracker by its
+// sample names and loops.
+#[test]
+fn master_soundtracker_is_told_by_samples() {
+    let named = |name: &[u8], restart: u8| {
+        soundtracker(SMALLEST_15, &[(20, name), (RESTART_15, &[restart])])
+    };
+    let all_set = |name: &[u8], restart: u8| {
+        with_samples(named(name, restart), 0..15, [0, 0, 0, 1, 0, 0, 0, 1])
+    };
+    // 4 bytes of sample; the repeat offset counts bytes.
+    let looped = |repeat: u8, length: u8| {
+        with_samples(
+            soundtracker(SMALLEST_15 + 4, &[]),
+            0..1,
+            [0, 2, 0, 0, 0, repeat, 0, length],
+        )
+    };
+    assert_tags(&[
+        (Some("MOD15_MST"), all_set(b"ST-01:", 120)),
+        (Some("MOD15_MST"), all_set(b"st-01:", 120)),
+        (Some("MOD15_UST"), all_set(b"st-01:", 119)),
+        (Some("MOD15_UST"), all_set(b"sT-01:", 120)),
+        (Some("MOD15_UST"), all_set(b"ST-01;", 120)),
+        // Samples UADE takes for unset: Master only by the restart byte.
+        (Some("MOD15_MST"), named(b"ST-01:", 120)),
+        (Some("MOD15_UST"), named(b"ST-01:", 0)),
+        (Some("MOD15_UST"), looped(2, 1)),
+        (Some("MOD15_MST"), looped(3, 1)),
+        // A repeat beyond 64 kB.
+        (
+            Some("MOD15_MST"),
+            with_samples(plain_15(), 0..1, [0, 0, 0, 1, 0, 0, 0x80, 0]),
+        ),
+        (
+            Some("MOD15_UST"),
+            with_samples(plain_15(), 0..1, [0, 0, 0, 1, 0, 0, 0x7F, 0xFF]),
+        ),
+    ]);
+}
+
+fn plain_15() -> Vec<u8> {
+    soundtracker(SMALLEST_15, &[])
+}
+
+/// Companion files that record which were asked about; only `present`
+/// exists.
+struct Recording {
+    present: &'static str,
+    asked: Vec<String>,
+}
+
+impl CompanionFiles for Recording {
+    fn load(&mut self, _path: CompanionPath<'_>) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn exists(&mut self, path: CompanionPath<'_>) -> bool {
+        self.asked.push(path.to_string());
+        path.to_string() == self.present
+    }
+}
+
+// amifilemagic.c mod32check: Startrekker modules with a synth sound file
+// beside them (`has_as_or_nt_file`) are AudioSculpture.
+#[test]
+fn startrekker_with_a_sound_file_is_audiosculpture() {
+    let catalog = PlayerCatalog::parse(
+        "AudioSculpture\tprefixes=mod_adsc4,mod_adsc8\nStartrekker\tprefixes=mod_flt4,mod_flt8\n",
+    );
+    let player = |module: &[u8], present: &'static str| {
+        let mut companions = Recording {
+            present,
+            asked: Vec::new(),
+        };
+        let name = catalog
+            .detect_with_companions(module, "songs/x.mod", &mut companions)
+            .map(|detection| detection.player.name().to_owned());
+        (name.ok(), companions.asked)
+    };
+    let in_order = [
+        "songs/x.mod.nt",
+        "songs/x.mod.NT",
+        "songs/x.mod.as",
+        "songs/x.mod.AS",
+    ];
+    let (name, asked) = player(&marked(b"FLT4"), "songs/x.mod.AS");
+    assert_eq!(name.as_deref(), Some("AudioSculpture"));
+    assert_eq!(asked, in_order);
+    let (name, asked) = player(&marked(b"EXO8"), "songs/x.mod.nt");
+    assert_eq!(name.as_deref(), Some("AudioSculpture"));
+    assert_eq!(asked, ["songs/x.mod.nt"]);
+    let (name, asked) = player(&marked(b"FLT8"), "songs/other.nt");
+    assert_eq!(name.as_deref(), Some("Startrekker"));
+    assert_eq!(asked, in_order);
+    // Only Startrekker modules ask.
+    let (_, asked) = player(&marked(b"M!K!"), "songs/x.mod.nt");
+    assert!(asked.is_empty());
+    // In-memory companions answer by their paths.
+    let mut in_memory = BTreeMap::from([("songs/x.mod.as".to_owned(), Vec::new())]);
+    let sculpted = catalog.detect_with_companions(&marked(b"FLT4"), "songs/x.mod", &mut in_memory);
+    assert_eq!(
+        sculpted.map(|detection| detection.player.name()).ok(),
+        Some("AudioSculpture")
+    );
+    let plain = catalog.detect(&marked(b"FLT4"), "songs/x.mod");
+    assert_eq!(
+        plain.map(|detection| detection.player.name()).ok(),
+        Some("Startrekker")
     );
 }

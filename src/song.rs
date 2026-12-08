@@ -266,6 +266,11 @@ pub struct SongInfo {
 pub trait CompanionFiles {
     /// The file's contents, or `None` if there is no such file.
     fn load(&mut self, path: CompanionPath<'_>) -> Option<Vec<u8>>;
+
+    /// Whether the file is there. Override to avoid reading it.
+    fn exists(&mut self, path: CompanionPath<'_>) -> bool {
+        self.load(path).is_some()
+    }
 }
 
 /// No companion files.
@@ -279,6 +284,10 @@ impl CompanionFiles for () {
 impl CompanionFiles for BTreeMap<String, Vec<u8>> {
     fn load(&mut self, path: CompanionPath<'_>) -> Option<Vec<u8>> {
         self.get(&path.to_string()).cloned()
+    }
+
+    fn exists(&mut self, path: CompanionPath<'_>) -> bool {
+        self.contains_key(&path.to_string())
     }
 }
 

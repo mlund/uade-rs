@@ -3,15 +3,24 @@
 //! by an outer test and then find no format, which still ends the search,
 //! as C's `else if` chain does.
 //!
-//! Not ported yet (they pass, so a later rule may match a file UADE would
-//! give them): the ProTracker-family and 15-sample module heuristics, SID1,
-//! TFMX, Tronic and Custom player checks.
+//! The content is the whole file, as on UADE's play path; its
+//! `is_our_file` check sees only the first 64 KiB, so it may disagree on
+//! large modules.
+
+mod trackers;
 
 /// What the content says about a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Magic {
     /// A format tag, looked up among eagleplayer.conf prefixes.
     Format(&'static str),
+    /// `present` if a file named as the module plus one of `suffixes` lies
+    /// beside it, else `absent`: the bytes alone cannot tell.
+    Beside {
+        suffixes: &'static [&'static str],
+        present: &'static str,
+        absent: &'static str,
+    },
     /// Packed (XPK SQSH); must be unpacked first.
     Packed,
     /// Not music (a WAV file).
@@ -22,6 +31,8 @@ pub(super) enum Magic {
 enum Outcome {
     /// Not this rule's family: try the next.
     Pass,
+    /// This format unless a later rule decides otherwise.
+    Tentative(&'static str),
     /// The search ends here, with or without a result.
     Decided(Option<Magic>),
 }
@@ -35,11 +46,12 @@ impl Content<'_> {
         self.0.get(offset).copied()
     }
 
+    fn bytes(&self, offset: usize, length: usize) -> Option<&[u8]> {
+        self.0.get(offset..offset.checked_add(length)?)
+    }
+
     fn has(&self, offset: usize, pattern: &[u8]) -> bool {
-        offset
-            .checked_add(pattern.len())
-            .and_then(|end| self.0.get(offset..end))
-            .is_some_and(|bytes| bytes == pattern)
+        self.bytes(offset, pattern.len()) == Some(pattern)
     }
 
     fn has_all(&self, pieces: &[(usize, &[u8])]) -> bool {
@@ -49,22 +61,43 @@ impl Content<'_> {
     }
 
     fn word(&self, offset: usize) -> Option<u16> {
-        let bytes = self.0.get(offset..offset.checked_add(2)?)?;
-        Some(u16::from_be_bytes(bytes.try_into().ok()?))
+        Some(u16::from_be_bytes(self.bytes(offset, 2)?.try_into().ok()?))
     }
 
     fn long(&self, offset: usize) -> Option<u32> {
-        let bytes = self.0.get(offset..offset.checked_add(4)?)?;
-        Some(u32::from_be_bytes(bytes.try_into().ok()?))
+        Some(u32::from_be_bytes(self.bytes(offset, 4)?.try_into().ok()?))
+    }
+
+    /// A long as C's `int`: UADE's TFMX checks compare some signed.
+    fn signed(&self, offset: usize) -> Option<i64> {
+        Some(i32::from_be_bytes(self.bytes(offset, 4)?.try_into().ok()?).into())
     }
 
     fn len(&self) -> usize {
         self.0.len()
     }
+
+    /// UADE's `at < size - margin`: unsigned, so a file shorter than
+    /// `margin` lets anything through to the reads, which are checked.
+    fn before_end(&self, at: usize, margin: usize) -> bool {
+        self.len()
+            .checked_sub(margin)
+            .is_none_or(|limit| at < limit)
+    }
+
+    /// The length, for comparing with signed offsets.
+    fn signed_len(&self) -> i64 {
+        i64::try_from(self.len()).unwrap_or(i64::MAX)
+    }
 }
 
 fn format(tag: &'static str) -> Outcome {
     Outcome::Decided(Some(Magic::Format(tag)))
+}
+
+/// A rule that decides `magic` when it is found.
+fn found(magic: Option<Magic>) -> Outcome {
+    magic.map_or(Outcome::Pass, |magic| Outcome::Decided(Some(magic)))
 }
 
 const NOTHING: Outcome = Outcome::Decided(None);
@@ -96,13 +129,15 @@ fn within(family: bool, tag: Option<&'static str>) -> Outcome {
 /// The format `content` is in, as far as its bytes tell.
 pub(super) fn identify(content: &[u8]) -> Option<Magic> {
     let content = Content(content);
-    RULES
-        .iter()
-        .find_map(|rule| match rule(&content) {
-            Outcome::Pass => None,
-            Outcome::Decided(magic) => Some(magic),
-        })
-        .flatten()
+    let mut fallback = None;
+    for rule in RULES {
+        match rule(&content) {
+            Outcome::Pass => {}
+            Outcome::Tentative(tag) => fallback = Some(Magic::Format(tag)),
+            Outcome::Decided(magic) => return magic.or(fallback),
+        }
+    }
+    fallback
 }
 
 type Rule = fn(&Content<'_>) -> Outcome;
@@ -113,7 +148,7 @@ const RULES: &[Rule] = &[
             && c.has_all(&[(0, b"RIFF"), (8, b"WAVEfmt "), (36, b"data")]);
         decide(wav, Magic::Rejected)
     },
-    // Part D: mod32check (ProTracker family at $438).
+    |c| found(trackers::thirty_one_samples(c)),
     |c| {
         let digit = |offset| c.byte(offset).is_some_and(|byte| byte.is_ascii_digit());
         let multichannel = (digit(0x438) && digit(0x439) && c.has(0x43A, b"CH"))
@@ -147,7 +182,7 @@ const RULES: &[Rule] = &[
             && c.word(0x2C) == Some(0x4E75);
         when(steve_turner, "JPO")
     },
-    // Part D: sid1test.
+    |c| when(sidmon(c), "SID1"),
     |c| {
         let jumps = c.has_all(&[(0, &[0x4E, 0xFA]), (4, &[0x4E, 0xFA]), (8, &[0x4E, 0xFA])]);
         if !(jumps && c.has_all(&[(2, &[0x00]), (6, &[0x06]), (10, &[0x07])])) {
@@ -265,7 +300,7 @@ const RULES: &[Rule] = &[
             None => NOTHING,
         }
     },
-    // Part D: tfmxtest.
+    tfmx,
     |c| {
         within(
             c.has(0, b"THX"),
@@ -296,7 +331,7 @@ const RULES: &[Rule] = &[
     // Not the instrument files that go with a song.
     |c| within(c.has(0, b"RJP"), c.has(4, b"SMOD").then_some("RJP")),
     |c| within(c.has(0, b"FORM"), c.has(8, b"SMUS").then_some("SMUS")),
-    // Part D: tronictest.
+    |c| when(tronic(c), "TRONIC"),
     |c| {
         let aprosys = c.has(0, b"ADRVPACK\0\0\0") && c.byte(11).is_some_and(|byte| byte != 0);
         when(aprosys, "APS")
@@ -316,8 +351,8 @@ const RULES: &[Rule] = &[
         let packed = c.has(0, b"XPKF") && size_matches && c.has(8, b"SQSH");
         decide(packed, Magic::Packed)
     },
-    // Part D: mod15check, then the Custom player check (a hunk file with
-    // Delirium tags).
+    |c| found(trackers::fifteen_samples(c).map(Magic::Format)),
+    custom,
     |c| {
         if c.byte(12) != Some(0) {
             return Outcome::Pass;
@@ -412,3 +447,206 @@ const ID_AT_0024: &[(&[u8], &str)] = &[
 ];
 
 const ID_AT_0026: &[(&[u8], &str)] = &[(b"JOSEPH", "RJ")];
+
+/// SidMon 1 (`sid1test`): a `lea` to its credit in the first $100 bytes, or
+/// code Kyzer found in songs without one.
+fn sidmon(c: &Content<'_>) -> bool {
+    const LEA_TO_A0: u16 = 0x41FA;
+    const CREDITS: [&[u8]; 2] = [
+        b" SID-MON BY R.v.VLIET  (c) 1988 ",
+        b" Ripped with SCX Ripper ",
+    ];
+    let credited = (0..=0x100).step_by(2).any(|at| {
+        c.word(at) == Some(LEA_TO_A0)
+            && c.word(at + 2).is_some_and(|displacement| {
+                let credit = at + 2 + usize::from(displacement);
+                // As UADE: 32 bytes clear of the end, even for the shorter.
+                c.before_end(credit, 32) && CREDITS.iter().any(|text| c.has(credit, text))
+            })
+    });
+    let with_text = c.long(0) == Some(0x08F9_0001)
+        && c.long(4) == Some(0x00BB_41FA)
+        && matches!(c.word(0x25C), Some(0x4E75 | 0x4E79));
+    let without_text = c.word(0) == Some(LEA_TO_A0)
+        && c.long(4) == Some(0xD1E8_FFD4)
+        && c.word(8) == Some(0x43FA)
+        && c.word(12) == Some(0x2288);
+    credited || with_text || without_text
+}
+
+/// Tronic (`tronictest`): four section sizes lead to a table whose first
+/// entry points at the player's signature; both must be even, as the
+/// player's own `btst #0` demands.
+fn tronic(c: &Content<'_>) -> bool {
+    let even_inside =
+        |at: usize, reach: usize| (at.is_multiple_of(2) && at + reach < c.len()).then_some(at);
+    [2, 6, 10, 14]
+        .into_iter()
+        .try_fold(0x10, |sum, at| Some(sum + usize::from(c.word(at)?)))
+        .and_then(|table| even_inside(table, 2))
+        .and_then(|table| even_inside(table + usize::from(c.word(table)?), 8))
+        .is_some_and(|entry| c.long(entry + 4) == Some(0x0058_00B0))
+}
+
+/// Custom players: a hunk file whose first hunk names Delirium and points
+/// at its tags. A hunk file is never anything else.
+fn custom(c: &Content<'_>) -> Outcome {
+    const TAG: &[u8] = &[0x80, 0x00, 0x44, 0x55];
+    if !c.has(0, &[0x00, 0x00, 0x03, 0xF3]) {
+        return Outcome::Pass;
+    }
+    let tagged = c.byte(0x0B).is_some_and(|longs| {
+        let code = usize::from(longs) * 4 + 0x1C;
+        // As UADE: any one letter of "DELI" in its place ends the search.
+        let named = |at: usize| (0..4).any(|n| c.byte(code + at + n) == b"DELI".get(n).copied());
+        c.before_end(code, 0x42)
+            && (0..0x40)
+                .find(|&at| named(at))
+                .and_then(|at| c.word(code + at + 10))
+                .map(|offset| code + usize::from(offset))
+                .is_some_and(|tags| {
+                    c.before_end(tags, 0x33) && (0..0x30).step_by(4).any(|n| c.has(tags + n, TAG))
+                })
+    });
+    Outcome::Decided(tagged.then_some(Magic::Format("CUST")))
+}
+
+/// TFMX (`tfmxtest`): one-file TFHD by its version byte; songs by their
+/// header, then told apart by known texts, trackstep commands and
+/// instrument data.
+fn tfmx(c: &Content<'_>) -> Outcome {
+    const SONG_IDS: [&[u8]; 4] = [
+        b"TFMX-SONG ",
+        b"TFMX_SONG ",
+        b"TFMX \0\0\x01",
+        b"tfmxsong\0\0\0\x02",
+    ];
+    if c.len() <= 0x208 {
+        return Outcome::Pass;
+    }
+    if c.has(0, b"TFHD") {
+        return match c.byte(8) {
+            Some(1) => format("TFHD1.5"),
+            Some(2) => format("TFHDPro"),
+            Some(3) => format("TFHD7V"),
+            _ => Outcome::Pass,
+        };
+    }
+    if !SONG_IDS.iter().any(|id| c.has(0, id)) {
+        return Outcome::Pass;
+    }
+    if tfmx_one_text(c) {
+        let one = c.long(464) == Some(0) && !tfmx_pro_with_one_text(c);
+        format(if one { "TFMX1.5" } else { "MDAT" })
+    } else if tfmx_seven_voice_header(c) || tfmx_seven_voice_steps(c) {
+        format("TFMX7V")
+    } else if tfmx_st_instruments(c) {
+        format("MDST")
+    } else {
+        // Pro, unless a later rule matches the song's text.
+        Outcome::Tentative("MDAT")
+    }
+}
+
+/// TFMX 1.x songs' first text line, with exceptions UADE collected.
+fn tfmx_one_text(c: &Content<'_>) -> bool {
+    const TEXTS: [&[u8]; 6] = [
+        b"(Empty)         ",
+        b"0/SB Absolute! (",
+        b"0=endgegner     ",
+        b"                ",
+        b"Date : 17.10.90 ",
+        b"Date : 14.10.90 ",
+    ];
+    TEXTS.iter().any(|text| c.has(16, text)) || c.byte(4) == Some(b' ')
+}
+
+/// Pro songs UADE knows to carry a 1.x text line: Z-Out's title, Metal
+/// Law, Bug Bomber, Metal preview.
+fn tfmx_pro_with_one_text(c: &Content<'_>) -> bool {
+    match c.word(14) {
+        Some(0x0E60) => true,
+        Some(0x0860) => c.word(4644) == Some(0x090C),
+        Some(0x0B20) => c.word(5120) == Some(0x8C26),
+        // UADE's size check does not match its read here; kept as it is.
+        Some(0x0920) => c.len() > 3977 && c.word(3876) == Some(0x9305),
+        _ => false,
+    }
+}
+
+/// 7-voice songs UADE knows by header: BMWi and BC Kid.
+fn tfmx_seven_voice_header(c: &Content<'_>) -> bool {
+    let bmwi = c.word(0x0E) == Some(0x08B0)
+        && c.word(0x140) == Some(0x000B)
+        && c.long(0x200) == Some(0xFF00_0000)
+        && c.long(0x204) == Some(0x01F4_FF00);
+    let bc_kid = matches!(
+        (c.word(0x0E), c.word(0x140)),
+        (Some(0x0AB0), Some(0x0015)) | (Some(0x0B00), Some(0x0016))
+    ) && c.long(0x200) == Some(0xEFFE_0003)
+        && c.long(0x204) == Some(0x000D_0000);
+    (bmwi || bc_kid) && c.word(0x1D2) == Some(0x0200)
+}
+
+/// A 7-voice trackstep command in any subsong's tracksteps.
+fn tfmx_seven_voice_steps(c: &Content<'_>) -> bool {
+    const SEVEN_VOICES: &[u8] = &[0xEF, 0xFE, 0x00, 0x03, 0xFF, 0x00, 0x00];
+    // Tracksteps start at the offset given, or $800 when unpacked.
+    let steps = c
+        .signed(0x1D0)
+        .filter(|&offset| offset != 0)
+        .unwrap_or(0x800);
+    let length = c.signed_len();
+    let subsongs: Vec<(i64, i64)> = (0..0x3D)
+        .step_by(2)
+        .filter_map(|slot| {
+            let row = |table: usize| c.word(table + slot).map(i64::from);
+            let (start, end) = (row(0x100)? * 16 + steps, row(0x140)? * 16 + steps);
+            // An empty slot ends at row 0; outside the file, UADE skips it.
+            // UADE also scans a start a little before the file, from byte 0.
+            (end != steps && start >= -6 && end < length).then_some((start, end))
+        })
+        .collect();
+    if subsongs.is_empty() {
+        return false;
+    }
+    // One pass over the file, not one per subsong; steps are words apart.
+    c.0.windows(SEVEN_VOICES.len())
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == SEVEN_VOICES)
+        .filter_map(|(at, _)| i64::try_from(at).ok())
+        .any(|at| {
+            subsongs
+                .iter()
+                .any(|&(start, end)| (start..end).contains(&at) && (at - start) % 2 == 0)
+        })
+}
+
+/// TFMX ST songs: an instrument byte over 63.
+fn tfmx_st_instruments(c: &Content<'_>) -> bool {
+    let (Some(end), Some(table)) = (c.signed(0x1D4), c.long(0x1D8)) else {
+        return false;
+    };
+    // As UADE: compared unsigned here, signed below.
+    if usize::try_from(table).map_or(true, |table| table + 4 >= c.len()) {
+        return false;
+    }
+    let (end, table) = if table == 0 {
+        // Unpacked: fixed places.
+        (c.signed(0x7FC), 0x600)
+    } else {
+        (Some(end), table)
+    };
+    let length = c.signed_len();
+    let first = usize::try_from(table)
+        .ok()
+        .and_then(|table| c.signed(table));
+    let (Some(end), Some(first)) = (end, first) else {
+        return false;
+    };
+    (first..end)
+        .step_by(4)
+        .take_while(|&at| (0..length + 4).contains(&at))
+        .filter_map(|at| usize::try_from(at).ok())
+        .any(|at| c.byte(at).is_some_and(|byte| byte > 63))
+}

@@ -23,33 +23,46 @@ impl DiskCompanions {
     }
 }
 
-impl CompanionFiles for DiskCompanions {
-    fn load(&mut self, path: CompanionPath<'_>) -> Option<Vec<u8>> {
-        let found = match path {
-            CompanionPath::Environment(path) => {
-                return self
-                    .files
-                    .read(UadeFile::PlayerData(&format!("ENV/{path}")));
-            }
-            CompanionPath::Startup(path) => {
-                return self.files.read(UadeFile::PlayerData(&format!("S/{path}")));
-            }
+impl DiskCompanions {
+    /// Where an instrument or module-relative file lies on disk.
+    fn on_disk(&self, path: CompanionPath<'_>) -> Option<PathBuf> {
+        match path {
             CompanionPath::Instrument(path) => {
-                find_ignoring_case(&self.module_directory.join("instruments"), path)?
+                find_ignoring_case(&self.module_directory.join("instruments"), path)
             }
             // Score names it from the module's path, absolute or relative
             // to the working directory.
             CompanionPath::Module(path) => {
                 let exact = Path::new(path);
                 if exact.is_file() {
-                    exact.to_path_buf()
+                    Some(exact.to_path_buf())
                 } else {
                     let root = if exact.has_root() { "/" } else { "." };
-                    find_ignoring_case(Path::new(root), path)?
+                    find_ignoring_case(Path::new(root), path)
                 }
             }
-            _ => return None,
-        };
-        std::fs::read(found).ok()
+            _ => None,
+        }
+    }
+}
+
+impl CompanionFiles for DiskCompanions {
+    fn load(&mut self, path: CompanionPath<'_>) -> Option<Vec<u8>> {
+        match path {
+            CompanionPath::Environment(path) => self
+                .files
+                .read(UadeFile::PlayerData(&format!("ENV/{path}"))),
+            CompanionPath::Startup(path) => {
+                self.files.read(UadeFile::PlayerData(&format!("S/{path}")))
+            }
+            _ => std::fs::read(self.on_disk(path)?).ok(),
+        }
+    }
+
+    fn exists(&mut self, path: CompanionPath<'_>) -> bool {
+        match path {
+            CompanionPath::Environment(_) | CompanionPath::Startup(_) => self.load(path).is_some(),
+            _ => self.on_disk(path).is_some(),
+        }
     }
 }

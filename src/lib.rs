@@ -7,6 +7,8 @@
 //! core and Paula emulation are implementation details and never appear
 //! here.
 
+#![deny(missing_docs)]
+
 mod board;
 mod detect;
 mod output;
