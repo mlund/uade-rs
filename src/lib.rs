@@ -20,6 +20,9 @@ const CPU_CYCLES_PER_COLOUR_CLOCK: i32 = 2;
 /// lower interrupt latency and more per-call overhead.
 const COLOUR_CLOCKS_PER_SLICE: u32 = 8;
 
+/// Generous bound on one 68020 instruction plus exception entry, in cycles.
+const MAX_INSTRUCTION_CYCLES: i32 = 1024;
+
 /// Status register at start: supervisor mode, all interrupts masked.
 const SUPERVISOR_INTERRUPTS_MASKED: u16 = 0x2700;
 
@@ -150,6 +153,9 @@ impl Machine {
         }
         let spent = self.cpu.execute(&mut self.board, budget);
         self.cpu_cycle_debt = (spent - budget).max(0);
+        // Overshoot is at most one instruction or exception; anything larger
+        // means cycles are being invented and audio timing would drift.
+        debug_assert!(self.cpu_cycle_debt <= MAX_INSTRUCTION_CYCLES, "{}", self.cpu_cycle_debt);
     }
 }
 
