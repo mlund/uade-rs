@@ -1,0 +1,6 @@
+# UADE's files are built into the binary byte for byte; never convert line
+# endings on checkout (Windows).
+/players/** -text
+/amigasrc/** -text
+/songs/** -text
+/eagleplayer.conf -text
