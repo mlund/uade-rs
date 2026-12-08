@@ -267,7 +267,9 @@ fn handler_runs_once_per_interrupt(padding: usize) -> Result<(), LoadError> {
     let peaks = positive_peaks(&left);
     assert!(peaks.len() >= 15, "padding {padding}: {peaks:?}");
     assert!(
-        peaks.windows(2).all(|pair| pair[0] != pair[1]),
+        peaks
+            .windows(2)
+            .all(|pair| matches!(pair, [a, b] if a != b)),
         "padding {padding}: volume must alternate loop by loop: {peaks:?}"
     );
     Ok(())
