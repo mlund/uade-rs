@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! 16-bit stereo PCM WAV, written by hand: a 44-byte header and the frames.
 
 use std::io::{self, Seek, SeekFrom, Write};

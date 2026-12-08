@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! Playing through the sound card. The song renders on its own thread,
 //! ahead of the card, into a short queue; the card's callback only copies,
 //! so emulation hiccups never block it.
@@ -17,7 +20,7 @@ use crate::resample::{Frame, Resampler};
 const BLOCK_FRAMES: usize = 1024;
 /// Blocks queued ahead of the card.
 const QUEUED_BLOCKS: usize = 4;
-/// The level of a full-scale `i16` sample, as `uade-core` scales them.
+/// Magnitude of `i16::MIN`, so the most negative sample maps to exactly -1.0.
 const FULL_SCALE: f32 = -(i16::MIN as f32);
 /// How often the main thread checks whether playback has finished.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);

@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! The one thing the host reads from an AmigaOS hunk executable: how much
 //! memory its hunks take once loaded. Score relocates the player itself;
 //! the host only needs the size to place the module after it.

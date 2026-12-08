@@ -1,14 +1,16 @@
-//! Which eagleplayer plays a file, decided as UADE's frontends decide it
-//! (`uade_analyze_eagleplayer`): by content first, then by the file name's
-//! prefix (`AHX.tune`) and suffix (`tune.ahx`), looked up among the
-//! prefixes in eagleplayer.conf without regard to case.
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Picks a file's eagleplayer as UADE's `uade_analyze_eagleplayer` does: by
+//! content first, then by file name prefix (`AHX.tune`) or suffix
+//! (`tune.ahx`), matched case-insensitively against eagleplayer.conf prefixes.
 
 mod magic;
 
 use crate::{CompanionFiles, CompanionPath, Filter, Panning, SongOptions};
 use magic::Magic;
 
-/// UADE ignores name parts this long or longer.
+/// UADE ignores name parts longer than this.
 const LONGEST_PREFIX: usize = 15;
 
 /// One line of eagleplayer.conf: a player and how to run it.
@@ -47,7 +49,7 @@ pub enum PlayerSetting {
     Panning(Panning),
     /// `no_panning`: hard stereo, unless `panning=` is also given.
     NoPanning,
-    /// Anything else, not used here.
+    /// Any other word, kept as written.
     Other(String),
 }
 
@@ -57,7 +59,7 @@ impl PlayerSetting {
             return Self::PlayerOption(option.to_owned());
         }
         if let Some(amount) = strip_prefix_ignoring_case(word, "panning=") {
-            // As UADE: either decimal mark; a bad value means none.
+            // As UADE: either decimal mark. A bad value means hard stereo.
             let panning = amount
                 .replace(',', ".")
                 .parse()
@@ -266,9 +268,9 @@ impl PlayerCatalog {
         })
     }
 
-    /// The player for `module`, whose file is `file_name` (a path, with
-    /// `/` or `\\` separators, or just a name). Content decides first; a format the content shows but no
-    /// player claims falls back to the name, as in UADE.
+    /// The player for `module`, whose file is `file_name` (a path with `/`
+    /// or `\` separators, or just a name). Content decides first; a format the
+    /// content shows but no player claims falls back to the name, as in UADE.
     ///
     /// # Errors
     ///
@@ -279,8 +281,8 @@ impl PlayerCatalog {
 
     /// As [`detect`](Self::detect), asking `companions` about files beside
     /// the module where UADE looks at them, as [`CompanionPath::Module`]
-    /// paths: `file_name` plus a suffix. Only Startrekker modules ask, for
-    /// the sound file that makes them AudioSculpture.
+    /// paths: `file_name` plus a suffix. Startrekker modules ask, for the
+    /// sound file that makes them AudioSculpture.
     ///
     /// # Errors
     ///

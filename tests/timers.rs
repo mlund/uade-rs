@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! Interrupt sources replayers time music by: the vertical blank and the
 //! CIA timers. Observed through `Machine` only: a handler counts
 //! interrupts in chip RAM, and the program starts a tone once the count is
@@ -239,7 +242,7 @@ fn tone_survives_second_interrupt(source: InterruptSource) -> Result<bool, LoadE
     Ok(tail.iter().any(|frame| frame.left != 0))
 }
 
-// Invariant: CIA-B raises the level-6 interrupt, at the same rate.
+// Invariant: CIA-B raises the level-6 interrupt at the same period as CIA-A.
 #[test]
 fn cia_b_timer_interrupts_at_level_6() -> Result<(), LoadError> {
     let mut machine = tone_after_interrupts(

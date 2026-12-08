@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! Content detection: UADE's `uade_filemagic` (amifilemagic.c), in its
 //! order. Each rule either passes, or decides: some rules match a family
 //! by an outer test and then find no format, which still ends the search,
@@ -77,8 +80,8 @@ impl Content<'_> {
         self.0.len()
     }
 
-    /// UADE's `at < size - margin`: unsigned, so a file shorter than
-    /// `margin` lets anything through to the reads, which are checked.
+    /// UADE's `at < size - margin` is unsigned: a file shorter than `margin`
+    /// wraps the subtraction, so every `at` passes. The reads are bounds-checked.
     fn before_end(&self, at: usize, margin: usize) -> bool {
         self.len()
             .checked_sub(margin)
@@ -250,7 +253,7 @@ const RULES: &[Rule] = &[
             return Outcome::Pass;
         }
         let target = c.word(6).map(usize::from);
-        // As C: the target must leave room before the end, or nothing.
+        // As C: the target must leave room before the end, or nothing matches.
         let in_range =
             |target: &usize| c.len().checked_sub(17).is_some_and(|limit| *target < limit);
         let whittaker = target.filter(in_range).is_some_and(|target| {
@@ -460,7 +463,7 @@ fn sidmon(c: &Content<'_>) -> bool {
         c.word(at) == Some(LEA_TO_A0)
             && c.word(at + 2).is_some_and(|displacement| {
                 let credit = at + 2 + usize::from(displacement);
-                // As UADE: 32 bytes clear of the end, even for the shorter.
+                // As UADE: 32 bytes of margin before the end, even for the shorter credit.
                 c.before_end(credit, 32) && CREDITS.iter().any(|text| c.has(credit, text))
             })
     });
@@ -489,7 +492,7 @@ fn tronic(c: &Content<'_>) -> bool {
 }
 
 /// Custom players: a hunk file whose first hunk names Delirium and points
-/// at its tags. A hunk file is never anything else.
+/// at its tags. Any hunk file ends the search, as in UADE.
 fn custom(c: &Content<'_>) -> Outcome {
     const TAG: &[u8] = &[0x80, 0x00, 0x44, 0x55];
     if !c.has(0, &[0x00, 0x00, 0x03, 0xF3]) {
@@ -603,14 +606,15 @@ fn tfmx_seven_voice_steps(c: &Content<'_>) -> bool {
             let row = |table: usize| c.word(table + slot).map(i64::from);
             let (start, end) = (row(0x100)? * 16 + steps, row(0x140)? * 16 + steps);
             // An empty slot ends at row 0; outside the file, UADE skips it.
-            // UADE also scans a start a little before the file, from byte 0.
+            // UADE also accepts a start up to 6 bytes before byte 0.
             (end != steps && start >= -6 && end < length).then_some((start, end))
         })
         .collect();
     if subsongs.is_empty() {
         return false;
     }
-    // One pass over the file, not one per subsong; steps are words apart.
+    // One pass over the file, not one per subsong. Steps are words, so only
+    // even offsets from a start count.
     c.0.windows(SEVEN_VOICES.len())
         .enumerate()
         .filter(|(_, bytes)| *bytes == SEVEN_VOICES)

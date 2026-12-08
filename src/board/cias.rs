@@ -1,6 +1,9 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! The two 8520 CIAs: the timers replayers take their tempo from. CIA-A
 //! port A bit 1 also switches the audio filter; it is stored but the filter
-//! is not emulated yet.
+//! is not emulated.
 
 use super::BeamEvent;
 use emu198x_mos_cia_8520::{
@@ -259,10 +262,9 @@ impl Cias {
         }
         let chip = self.chip_mut(address.chip);
         chip.write(address.register.number(), value);
-        // In one-shot mode a high-byte write reloads and starts the timer;
-        // UAE does this even when it is running, the emulation only when
-        // stopped. A force-load applies on the next pulse, as UAE's reload
-        // shows on the next pulse.
+        // In one-shot mode a high-byte write reloads and starts the timer.
+        // UAE does this even while running; the emulation only when stopped.
+        // A force-load takes effect on the next pulse, as in UAE.
         let control = match address.register {
             CiaRegister::TimerAHigh => CiaRegister::ControlA,
             CiaRegister::TimerBHigh => CiaRegister::ControlB,

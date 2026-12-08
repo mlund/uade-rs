@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! `uade-rs`: play Amiga music with UADE's eagleplayers, emulated by
 //! `uade-core`.
 
@@ -27,7 +30,7 @@ use crate::files::UadeFiles;
     about = "Play Amiga music with UADE's players"
 )]
 struct Cli {
-    /// A UADE installation or checkout to use instead of the built-in
+    /// A UADE installation or checkout to use instead of the bundled
     /// players (default: $UADE_DIR).
     #[arg(long, global = true, value_name = "DIR")]
     uade_dir: Option<PathBuf>,
@@ -180,7 +183,7 @@ fn render(
     let file = std::fs::File::create(output).map_err(failed)?;
     let rate = Machine::FRAMES_PER_SECOND.round() as u32;
     let mut wav = wav::Writer::new(std::io::BufWriter::new(file), rate).map_err(failed)?;
-    // A second at a time, written as it comes.
+    // Renders a second at a time, so the WAV streams out instead of buffering the song.
     let second = Machine::FRAMES_PER_SECOND.ceil() as usize;
     let mut left = (seconds * Machine::FRAMES_PER_SECOND) as usize;
     let mut piece = vec![StereoFrame::default(); second];

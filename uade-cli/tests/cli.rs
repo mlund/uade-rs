@@ -1,5 +1,8 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! The `uade-rs` command, run as a user would. Most tests use a stand-in
-//! UADE directory; `real_*` tests use the bundled players.
+//! UADE directory; those gated on `bundled-players` use the real players.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -219,7 +222,7 @@ fn real_render_writes_the_ahx_song() -> std::io::Result<()> {
     std::fs::remove_file(out)
 }
 
-// uadestate.c:1384 plays a module detected as `custom` as the
+// uadestate.c plays a module detected as `custom` as the
 // player itself, with no module; there is no players/custom file to load.
 #[cfg(feature = "bundled-players")]
 #[test]

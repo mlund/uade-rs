@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! Amiga paths players ask for, resolved as UADE resolves them
 //! (`uade_find_amiga_file`, unixsupport.c).
 

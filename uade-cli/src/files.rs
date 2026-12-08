@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! Where UADE's own files come from: score, eagleplayer.conf, the players
 //! and the data files they read (`ENV:`, `S:`). Built into the binary with
 //! the `bundled-players` feature (the default) from this repository's copy,
@@ -18,7 +21,7 @@ pub(crate) enum UadeFile<'a> {
     PlayerData(&'a str),
 }
 
-/// Where installations put UADE's data, after `--uade-dir` and `$UADE_DIR`.
+/// Standard install locations, tried after `--uade-dir`, `$UADE_DIR` and the bundled files.
 const STANDARD_DIRECTORIES: [&str; 3] = [
     "/usr/local/share/uade",
     "/opt/homebrew/share/uade",
@@ -182,7 +185,7 @@ mod tests {
         let root = scratch("case")?;
         std::fs::create_dir_all(root.join("ENV/EaglePlayer"))?;
         std::fs::write(root.join("ENV/EaglePlayer/ahx.waves"), b"waves")?;
-        // Case-insensitive file systems find it under the asked-for name.
+        // Needs the directory scan on case-sensitive file systems.
         let found = find_ignoring_case(&root, "env/eagleplayer/AHX.Waves");
         let contents = found.map(std::fs::read).transpose()?;
         assert_eq!(contents, Some(b"waves".to_vec()));

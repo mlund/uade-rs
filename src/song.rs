@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! Playing a song as UADE does: boot its `score` (a stand-in for AmigaOS)
 //! with an eagleplayer and a module in chip RAM, and answer the messages
 //! score sends while it plays.
@@ -24,7 +27,7 @@ mod address {
     /// Module start and length (length 0: no module).
     pub(super) const MODULE: u32 = 0x100;
     pub(super) const MODULE_LENGTH: u32 = 0x104;
-    /// Where the player's hunk file was copied, and where score relocates it.
+    /// Where the host copies the player's hunk file, and where score relocates it.
     pub(super) const PLAYER: u32 = 0x108;
     pub(super) const RELOCATED_PLAYER: u32 = 0x10C;
     pub(super) const USER_STACK_POINTER: u32 = 0x110;
@@ -104,7 +107,7 @@ pub struct SongOptions {
     pub subsong: Option<u32>,
     /// Emulated time a player may take to start output before the song is
     /// given up ([`EndReason::NeverStarted`]). Some players set up for many
-    /// seconds (AHX: about 17).
+    /// seconds, AHX among them.
     pub start_limit: Duration,
     /// Run the player even if its check rejects the module
     /// (eagleplayer.conf `ignore_player_check`).
@@ -309,9 +312,8 @@ impl Song {
     /// Load score, the player and the module as UADE lays them out, and
     /// run score until the player starts output or the song ends.
     ///
-    /// Set-up is emulated as fast as the host allows and never heard (UADE
-    /// does the same), so this can take a while: about a second for AHX's
-    /// 17 emulated seconds in a release build.
+    /// Set-up is emulated as fast as the host allows and never heard, as in
+    /// UADE, so this can take a while.
     ///
     /// # Errors
     ///

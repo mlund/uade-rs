@@ -1,5 +1,9 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! Test-only 68000 program builder. No assembler is installed, so test
-//! programs are encoded by hand; each method is one instruction.
+//! programs are encoded by hand; each method appends one instruction or a
+//! fixed sequence.
 
 /// One of Paula's four audio channels, as a guest program addresses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +56,7 @@ pub(crate) mod register {
     /// Interrupt bit CIA-B raises (level 6).
     pub(crate) const EXTERNAL: u16 = 1 << 13;
 
-    /// Write bit 15 to set the other 1 bits; leave it clear to clear them.
+    /// Set bit 15 of a write to set the 1-bits written; clear it to clear them.
     pub(crate) const SET: u16 = 0x8000;
     /// DMA control: master enable for all DMA.
     pub(crate) const DMA_MASTER_ENABLE: u16 = 1 << 9;
@@ -493,8 +497,8 @@ pub(crate) fn positive_peaks(samples: &[i16]) -> Vec<i16> {
         .collect()
 }
 
-/// One of UADE's files this repository carries, as the C repository lays
-/// them out: score, players, eagleplayer.conf and the reference song.
+/// Reads `path` relative to the crate root. Paths follow the C tree:
+/// score, players, eagleplayer.conf and the reference song.
 pub(crate) fn uade_file(path: &str) -> std::io::Result<Vec<u8>> {
     std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
 }

@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! Everything the CPU sees on its bus: chip RAM, the custom-chip registers
 //! and Paula, plus the slice of Agnus that schedules audio DMA.
 //!
@@ -334,7 +337,7 @@ impl Board {
         let mut sum = StereoSum::default();
         for _ in 0..colour_clocks {
             self.advance_colour_clock();
-            // The crate wires channels 1+2 left and 0+3 right; the Amiga
+            // The Paula crate wires channels 1+2 left and 0+3 right; the Amiga
             // board (and C UADE) wire 0+3 left and 1+2 right.
             let (channels_one_and_two, channels_zero_and_three) =
                 self.chipset.paula.mix_audio_stereo();
@@ -444,7 +447,7 @@ impl Board {
 impl AddressBus for Board {
     /// The RESET instruction. UADE resets every chip, beam and CIA
     /// time of day included, so the chipset restarts as at power-on.
-    /// The LED filter stays as it was: UADE's CIA reset leaves it alone.
+    /// The LED filter keeps its state: UADE's CIA reset leaves it alone.
     fn reset_devices(&mut self) {
         let led_filter_on = self.led_filter_on();
         self.reset_chipset();

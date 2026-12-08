@@ -1,7 +1,10 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! The ProTracker family (`mod32check`, `mod15check`): modules with no
 //! signature of their own beyond an optional marker, told apart by what
-//! their headers and patterns use. UADE's quirks are kept, as noted, so
-//! files pick the players they pick there.
+//! their headers and patterns use. UADE's quirks are kept so files pick the
+//! same players as in UADE.
 
 use super::{Content, Magic};
 
@@ -79,7 +82,7 @@ impl Layout {
 
 /// What the patterns use (`modparsing`). Effects are counted by UADE's
 /// slots: 0-$D the effects themselves (0 only with an argument), $E speed
-/// as BPM (F over $1F), $F plain speed, $10-$1F E0x-EFx.
+/// as BPM (F with an argument over $1F), $F plain speed, $10-$1F E0x-EFx.
 #[derive(Default)]
 struct Patterns {
     counts: [u32; 32],
@@ -128,7 +131,7 @@ impl Patterns {
                 *count += 1;
             }
         }
-        // E's arguments are not kept; F's go to slot $F either way.
+        // E's arguments are not kept. F's argument goes to slot $F, whichever slot counts it.
         let kept = (effect != 0xE).then_some(usize::from(effect));
         if let Some(largest) = kept.and_then(|slot| self.arguments.get_mut(slot)) {
             *largest = (*largest).max(argument);

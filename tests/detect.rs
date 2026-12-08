@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! Format detection: which eagleplayer plays a file, by content first and
 //! then by name, as UADE's frontends decide (eagleplayer.c, amifilemagic.c).
 
@@ -323,9 +326,9 @@ fn real_conf_detects_the_reference_song() -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
-// amifilemagic.c:1186 only looks for Whittaker's LEA when the
-// branch target is below `bufsize - 17`; nearer the end the branch is taken
-// with no tag and the name decides.
+// amifilemagic.c only looks for Whittaker's LEA when the branch target is
+// below `bufsize - 17`; nearer the end the branch is taken with no tag and
+// the name decides.
 #[test]
 fn whittaker_target_near_the_end_falls_back_to_the_name() {
     let conf = "DavidWhittaker\tprefixes=dw\nAbyssHighestExperience\tprefixes=ahx\n";
@@ -347,9 +350,8 @@ fn whittaker_target_near_the_end_falls_back_to_the_name() {
     );
 }
 
-// eagleplayer.c:283 prepends each attribute, and uadeconf.c:216
-// walks that list into the options score receives, so C hands a player its
-// `epopt=`s last first.
+// eagleplayer.c prepends each attribute, and uadeconf.c walks that list into
+// the options score receives, so C hands a player its `epopt=`s last first.
 #[test]
 fn player_options_reach_score_in_uade_order() {
     let catalog = PlayerCatalog::parse("PTK-Prowiz\tprefixes=x\tepopt=type:st24\tepopt=vblank\n");
@@ -365,7 +367,7 @@ fn player_options_reach_score_in_uade_order() {
 // In C a500/a1200/no_filter/no_panning are flag bits, applied
 // in eagleplayer.c's table order before any panning= attribute
 // (uadeconf.c set_options...: flags first), and no_filter is its own
-// switch (uadecontrol.c:57), so word order does not decide.
+// switch (uadecontrol.c), so word order does not decide.
 #[test]
 fn filter_and_panning_words_combine_as_uade_flags() {
     let catalog = PlayerCatalog::parse(
@@ -746,7 +748,7 @@ fn sidmon_is_found_by_its_credit_or_code() {
         (Some("SID1"), lea(0x100, CREDIT, 0x200)),
         (None, lea(0x102, CREDIT, 0x200)),
         (None, lea(0, &CREDIT[1..], 0x200)),
-        // The credit must start 32 bytes before the end, even the short one.
+        // The credit must start more than 32 bytes before the end, even in a short file.
         (Some("SID1"), lea(0, SCX, 0x33)),
         (None, lea(0, SCX, 0x32)),
         // Files under 32 bytes skip that check, as UADE's unsigned sum wraps.
@@ -823,7 +825,7 @@ fn custom_players_are_hunk_files_with_delirium_tags() {
             Some("CUST"),
             file_of(0x28, &[(0, HUNK), (0x1C, b"D"), (0x20, tag)]),
         ),
-        // A hunk file is never anything else.
+        // Any hunk file ends the search, as in UADE.
         (None, file_of(0x100, &[(0, HUNK), (0x100 - 4, b"PWR.")])),
     ]);
 }
@@ -1025,7 +1027,7 @@ fn row(period: u16, effect: u8, argument: u8) -> [u8; 4] {
 const SONG_LENGTH_31: usize = 0x3B6;
 const RESTART_31: usize = 0x3B7;
 const PATTERN_TABLE_31: usize = 0x3B8;
-/// Where UADE's pattern scan starts: at the marker, 4 bytes early.
+/// Where UADE's pattern scan starts: the marker, 4 bytes before the first pattern row.
 const SCAN_31: usize = 0x438;
 
 /// An M.K. module whose pattern table names pattern 1, so one pattern is
@@ -1186,11 +1188,11 @@ fn soundtracker(length: usize, pieces: &[(usize, &[u8])]) -> Vec<u8> {
     )
 }
 
-/// The smallest UADE takes: one pattern table entry beyond the header.
+/// The smallest UADE takes: a header, two patterns' worth and 4 bytes.
 const SMALLEST_15: usize = 2652;
 
-// amifilemagic.c mod15check: a 15-sample module must be the size its
-// header gives, give or take 100 bytes.
+// amifilemagic.c mod15check: a 15-sample module must be at least the size its
+// header gives, and at most 100 bytes more.
 #[test]
 fn soundtracker_modules_must_fit_their_size() {
     let plain = |length: usize| soundtracker(length, &[]);

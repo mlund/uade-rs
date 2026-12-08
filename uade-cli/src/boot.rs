@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! From a module file to a playing song: pick the player, gather score
 //! and the player's files, and boot.
 

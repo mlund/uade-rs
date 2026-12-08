@@ -1,5 +1,8 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! What happens to Paula's mix on its way out: the Amiga's low-pass
-//! filters and UADE's panning, ported from C UADE (`audio.c` `filter`,
+//! filters and UADE's panning, as in C UADE (`audio.c` `filter`,
 //! `effects.c` `pan`) so songs sound as they do there.
 
 use crate::Machine;
@@ -118,7 +121,7 @@ impl FilterChain {
                 let first_stage = low_pass(first, input, fixed_one, DENORMAL_OFFSET);
                 (low_pass(second, first_stage, fixed_two, 0.0), 0.0)
             }
-            // The LED path starts the chain.
+            // The A1200 has no fixed filter, so the LED path takes the input directly.
             Filter::A1200 => (input, DENORMAL_OFFSET),
         };
         let [led_one, led_two, led_three] = &mut state.led;
@@ -196,7 +199,7 @@ mod tests {
         (actual - expected).abs() < 0.01 * expected.max(0.01)
     }
 
-    // F1: steady levels pass unchanged.
+    // Steady levels pass unchanged.
     #[test]
     fn filters_pass_steady_levels() {
         for (filter, led_on) in [
@@ -214,7 +217,7 @@ mod tests {
         }
     }
 
-    // F2: the A500's fixed path is UADE's two stages; the LED adds three.
+    // The A500's fixed path is UADE's two stages; the LED adds three.
     #[test]
     fn filters_match_uade_responses() {
         for hz in [1000.0, 5000.0, 10_000.0] {
@@ -227,7 +230,7 @@ mod tests {
         }
     }
 
-    // F5: UADE's integer mix: at 0.7, `pan` = 89 of 256.
+    // UADE's integer mix: at 0.7, `pan` = 89 of 256.
     #[test]
     fn panning_mixes_as_uade_does() {
         let mut stage = OutputStage::new(Filter::Off, Panning::UADE_DEFAULT);
@@ -248,7 +251,6 @@ mod tests {
         assert_eq!(Panning::new(0.7), Some(Panning::UADE_DEFAULT));
     }
 
-    // F6
     #[test]
     fn panning_outside_range_is_refused() {
         for amount in [f32::NAN, -0.01, 2.01, f32::INFINITY] {

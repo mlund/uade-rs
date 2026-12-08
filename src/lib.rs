@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! A minimal Amiga for replaying music: a 68020 driving Paula over chip RAM,
 //! timed by the vertical blank and the two CIAs' timers.
 //!
@@ -170,8 +173,8 @@ impl Machine {
         }
     }
 
-    /// Filter and pan the output from now on; a bare machine gives Paula's
-    /// raw output.
+    /// Sets the filter and panning for all later output. A bare machine gives
+    /// Paula's raw output.
     pub(crate) fn set_output(&mut self, filter: Filter, panning: Panning) {
         self.output = OutputStage::new(filter, panning);
     }

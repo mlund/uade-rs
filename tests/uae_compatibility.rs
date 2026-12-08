@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! Checks of the CIA emulation against UADE's UAE (src/cia.c),
 //! the reference real replayers were tuned on. Each test plays a tone only
 //! if the guest sees what UAE would show it.

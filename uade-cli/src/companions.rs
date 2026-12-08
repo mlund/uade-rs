@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! Files a player asks for besides its module, on disk: `ENV:` and `S:`
 //! from UADE's files, `Instruments:` next to the module, and paths built
 //! from the module's own path. The core decides which is which.

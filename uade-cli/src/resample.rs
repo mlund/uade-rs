@@ -1,6 +1,9 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! Linear resampling from the machine's rate to the sound card's. Paula's
-//! output is already averaged over each frame, so linear interpolation is
-//! enough for listening; a sinc resampler can come with the filter step.
+//! output is already averaged per frame, so linear interpolation is enough
+//! for listening. A sinc resampler is a possible later step.
 
 /// A stereo frame as the sound card gets it, each side in `-1.0..=1.0`.
 pub(crate) type Frame = [f32; 2];

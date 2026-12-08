@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! With `bundled-players`, builds the repository's copy of UADE's score,
 //! eagleplayer.conf and players into the binary, so it runs without a UADE
 //! installation.

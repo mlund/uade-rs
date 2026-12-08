@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! Where a file a player asks for lives, by UADE's rules for Amiga paths
 //! (`uade_find_amiga_file`, unixsupport.c). Kept here so every host
 //! resolves them the same way, including the refusal to leave a volume.

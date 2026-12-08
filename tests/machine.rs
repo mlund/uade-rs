@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! Behaviour of `Machine`, observed only through its public interface.
 
 #[expect(
@@ -102,8 +105,7 @@ fn first_sound(frames: &[StereoFrame]) -> Option<usize> {
     frames.iter().position(|frame| frame.left != 0)
 }
 
-/// Whether `first` lies between `frame` and the latest a channel started
-/// at `frame` can begin to sound.
+/// Whether `first` falls within the DMA start-up window after `frame`.
 fn starts_within_dma_startup(first: Option<usize>, frame: usize) -> bool {
     first.is_some_and(|first| (frame..=frame + dma_startup_frames()).contains(&first))
 }
@@ -156,8 +158,8 @@ fn channels_zero_and_three_left_one_and_two_right() -> Result<(), LoadError> {
 }
 
 // Invariant: the CPU sees Paula's interrupt level, so an audio interrupt
-// reaches a 68k handler. The handler halves channel 0's volume; the result
-// is audible.
+// reaches a 68k handler. The handler halves channel 0's volume, so the peak
+// halves.
 #[test]
 fn audio_interrupt_reaches_handler() -> Result<(), LoadError> {
     let handler = Program::new()

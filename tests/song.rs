@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! Behaviour of `Song`: booting score with a player and module, and the
 //! mailbox score talks to the host through.
 //!
@@ -242,8 +245,8 @@ fn hunk_memory_flags_do_not_count_as_size() -> Result<(), BootError> {
 }
 
 // Score finds everything where UADE puts it: the player file at $9000,
-// relocated to the next 4 KiB page plus $4000, the module on the page
-// after its hunks plus $2000, and the name at $400.
+// relocated to the 4 KiB page its file ends in plus $4000, the module to
+// the page its hunks end in plus $2000, and the name at $400.
 #[test]
 fn mailbox_describes_the_layout() -> Result<(), BootError> {
     // Player file: 28 bytes at $9000, so relocation goes to $D000; its
@@ -287,8 +290,8 @@ fn chosen_subsong_is_in_the_mailbox() -> Result<(), BootError> {
 // boot runs through it, so the song begins with the player's output.
 #[test]
 fn boot_runs_until_output_starts() -> Result<(), BootError> {
-    // Over a frame of silent set-up (line 100 of the next frame), then a
-    // tone and START_OUTPUT.
+    // Silent set-up runs past a frame boundary (line 100 of the next frame),
+    // then a tone and START_OUTPUT.
     let program = stand_in_score().wait_for_line(200).wait_for_line(100);
     let score = send(start_tone(program), message::START_OUTPUT).branch_to_self();
     let mut song = boot_plain(&score)?;
@@ -351,7 +354,7 @@ fn player_flags_are_in_the_mailbox() -> Result<(), BootError> {
     Ok(())
 }
 
-// `epopt=` options are the player's answer to GET_INFO "eagleoptions":
+// `epopt=` options are the player's answer to GET_INFO "EagleOptions":
 // each zero-terminated, all of them or (without room) none.
 #[test]
 fn player_options_answer_eagle_options() -> Result<(), BootError> {
@@ -453,7 +456,7 @@ fn a500_filter_darkens_the_tone() {
     assert!(energy(&filtered) < 0.95 * energy(&raw));
 }
 
-// F4: without the LED, the A1200 passes Paula's output unchanged.
+// Without the LED, the A1200 passes Paula's output unchanged.
 #[test]
 fn a1200_without_led_is_unfiltered() {
     let raw = raw_tone(stand_in_score());
@@ -464,8 +467,7 @@ fn a1200_without_led_is_unfiltered() {
     );
 }
 
-// F3: the LED filter is on while CIA-A port A bit 1 is low, as the song
-// sets it.
+// The LED filter is on while CIA-A port A bit 1 is low, as the song sets it.
 #[test]
 fn led_filter_follows_cia_port_a() {
     let led = |value| stand_in_score().move_byte_to_absolute(value, CIA_A_PORT_A);
@@ -495,8 +497,8 @@ fn led_filter_follows_cia_port_a() {
     );
 }
 
-// F5 through a song: each side moves 89/256 of the way to the other, as
-// UADE's integer panning does at 0.7.
+// Through a song, each side moves 89/256 of the way to the other, as UADE's
+// integer panning does at 0.7.
 #[test]
 fn panning_mixes_as_uade_does() {
     let raw = raw_tone(stand_in_score());
@@ -825,10 +827,9 @@ proptest! {
     }
 }
 
-// The real score boots the AHX player (UADE's own smoke test). AHX spends
-// about 17 emulated seconds building its filter tables before it starts
-// output, which boot runs through as UADE does; the song then reports its
-// subsongs and is audible within two seconds.
+// The real score boots the AHX player. AHX builds its filter tables for
+// many emulated seconds before it starts output; boot runs through that,
+// as UADE does, and the song's first seconds are audible.
 #[test]
 fn real_score_plays_ahx_song() -> Result<(), Box<dyn std::error::Error>> {
     const FRAMES_PER_SECOND: usize = 44_336;

@@ -1,3 +1,6 @@
+// This file is part of uade-rs.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 //! Repo automation. Run `cargo xtask help`.
 //!
 //! `verify` runs every check and prints a summary, rather than stopping at the
