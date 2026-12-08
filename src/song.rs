@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crate::board::GuestMemory;
-use crate::{Filter, Host, Machine, Panning, StereoFrame};
+use crate::{ChannelFrame, ChannelState, Filter, Host, Machine, Panning, StereoFrame};
 
 /// Where UADE puts things, and the mailbox both sides read (UADE
 /// `src/uade.c`, score `amigasrc/score/score.s`).
@@ -351,20 +351,42 @@ impl Song {
     /// Fill `frames` with the next stretch of the song and report how much
     /// of it the song played. Frames after the end are silent.
     pub fn render(&mut self, frames: &mut [StereoFrame]) -> Rendered {
+        self.render_with_channels(frames, &mut [])
+    }
+
+    /// As [`render`](Self::render), also filling `channels` with each
+    /// channel's share of the frames, for meters and scopes.
+    ///
+    /// Entry `n` of `channels` belongs to frame `n`; entries past the
+    /// frames, or past the song's end, are zero. Pass a shorter `channels`
+    /// to skip the work for the rest.
+    pub fn render_with_channels(
+        &mut self,
+        frames: &mut [StereoFrame],
+        channels: &mut [ChannelFrame],
+    ) -> Rendered {
         let mut played = 0;
+        let mut levels = channels.iter_mut();
         for frame in frames.iter_mut() {
             if self.score.phase != Phase::Playing {
                 break;
             }
             // A frame is heard only if the song was still playing when it
             // finished.
-            *frame = self.machine.render_frame(&mut self.score);
+            let (sound, shares) = self.machine.render_frame(&mut self.score);
+            *frame = sound;
+            if let Some(level) = levels.next() {
+                *level = shares;
+            }
             if self.score.phase == Phase::Playing {
                 played += 1;
             }
         }
         if let Some(after_end) = frames.get_mut(played..) {
             after_end.fill(StereoFrame::default());
+        }
+        if let Some(after_end) = channels.get_mut(played..) {
+            after_end.fill(ChannelFrame::default());
         }
         Rendered {
             played,
@@ -379,6 +401,18 @@ impl Song {
             Phase::Ended(reason) => Status::Ended(reason),
             // Boot returns only once output has started.
             Phase::Starting | Phase::Playing => Status::Playing,
+        }
+    }
+
+    /// Paula's channels as the last render left them: cheap enough to
+    /// poll for each display update. Idle once the song has ended, as its
+    /// output is silent then.
+    #[must_use]
+    pub fn channels(&self) -> [ChannelState; 4] {
+        if self.score.phase == Phase::Playing {
+            self.machine.channel_states()
+        } else {
+            [ChannelState::default(); 4]
         }
     }
 

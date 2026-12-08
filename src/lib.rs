@@ -13,10 +13,12 @@
 #![deny(missing_docs)]
 
 mod board;
+mod channels;
 mod detect;
 mod output;
 mod song;
 
+pub use channels::{ChannelFrame, ChannelState};
 pub use detect::{DetectedBy, Detection, NotDetected, Player, PlayerCatalog, PlayerSetting};
 pub use output::{Filter, Panning};
 
@@ -169,7 +171,7 @@ impl Machine {
     /// [`start`](Self::start) has been called.
     pub fn render(&mut self, frames: &mut [StereoFrame]) {
         for frame in frames {
-            *frame = self.render_frame(&mut ());
+            *frame = self.render_frame(&mut ()).0;
         }
     }
 
@@ -179,28 +181,40 @@ impl Machine {
         self.output = OutputStage::new(filter, panning);
     }
 
+    /// Paula's channels as they play now.
+    pub(crate) fn channel_states(&self) -> [ChannelState; 4] {
+        self.board.channel_states()
+    }
+
     /// Chip RAM, for a host setting up or answering the guest.
     pub(crate) fn memory(&mut self) -> GuestMemory<'_> {
         GuestMemory::new(&mut self.board)
     }
 
-    /// The next frame, with `host` answering the guest's `TRAP`s.
-    pub(crate) fn render_frame(&mut self, host: &mut impl Host) -> StereoFrame {
-        let (mut left, mut right) = (0.0_f32, 0.0_f32);
+    /// The next frame, with `host` answering the guest's `TRAP`s, and each
+    /// channel's share of it.
+    pub(crate) fn render_frame(&mut self, host: &mut impl Host) -> (StereoFrame, ChannelFrame) {
+        let mut levels = [0.0_f32; 4];
         for _ in 0..COLOUR_CLOCKS_PER_FRAME / COLOUR_CLOCKS_PER_SLICE {
             self.run_cpu(COLOUR_CLOCKS_PER_SLICE, host);
-            let slice = self.board.run(COLOUR_CLOCKS_PER_SLICE);
-            left += slice.left;
-            right += slice.right;
+            self.board.run(COLOUR_CLOCKS_PER_SLICE, &mut levels);
         }
         let average = COLOUR_CLOCKS_PER_FRAME as f32;
-        let (left, right) =
-            self.output
-                .process(left / average, right / average, self.board.led_filter_on());
-        StereoFrame {
+        // Each side summed before averaging, as one rounding.
+        let [zero, one, two, three] = levels;
+        let (left, right) = self.output.process(
+            (zero + three) / average,
+            (one + two) / average,
+            self.board.led_filter_on(),
+        );
+        let channels = ChannelFrame {
+            levels: levels.map(|level| level / average),
+        };
+        let frame = StereoFrame {
             left: to_sample(left),
             right: to_sample(right),
-        }
+        };
+        (frame, channels)
     }
 
     fn run_cpu(&mut self, colour_clocks: u32, host: &mut impl Host) {

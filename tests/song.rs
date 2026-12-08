@@ -22,8 +22,8 @@ use common::{
 };
 use proptest::prelude::*;
 use uade_core::{
-    BootError, CompanionFiles, EndReason, Filter, Panning, Song, SongFiles, SongInfo, SongOptions,
-    Status, StereoFrame, SubsongRange,
+    BootError, ChannelFrame, ChannelState, CompanionFiles, EndReason, Filter, Panning, Song,
+    SongFiles, SongInfo, SongOptions, Status, StereoFrame, SubsongRange,
 };
 
 /// The mailbox, as UADE's `src/uade.c` and score's source lay it out.
@@ -167,6 +167,14 @@ fn render(song: &mut Song, count: usize) -> (Vec<StereoFrame>, Status) {
     let mut frames = vec![StereoFrame::default(); count];
     let status = song.render(&mut frames).status;
     (frames, status)
+}
+
+/// Render `count` frames with each channel's share of them.
+fn render_channels(song: &mut Song, count: usize) -> (Vec<StereoFrame>, Vec<ChannelFrame>) {
+    let mut frames = vec![StereoFrame::default(); count];
+    let mut channels = vec![ChannelFrame::default(); count];
+    song.render_with_channels(&mut frames, &mut channels);
+    (frames, channels)
 }
 
 fn has_sound(frames: &[StereoFrame]) -> bool {
@@ -820,8 +828,17 @@ proptest! {
         let (expected, _) = render(&mut whole, chunks.iter().sum());
         let mut chunked = boot_plain(&score).map_err(fail)?;
         let actual: Vec<StereoFrame> = chunks
+            .iter()
+            .flat_map(|&length| render(&mut chunked, length).0)
+            .collect();
+        prop_assert_eq!(actual, expected);
+
+        let mut whole = boot_plain(&score).map_err(fail)?;
+        let (_, expected) = render_channels(&mut whole, chunks.iter().sum());
+        let mut chunked = boot_plain(&score).map_err(fail)?;
+        let actual: Vec<ChannelFrame> = chunks
             .into_iter()
-            .flat_map(|length| render(&mut chunked, length).0)
+            .flat_map(|length| render_channels(&mut chunked, length).1)
             .collect();
         prop_assert_eq!(actual, expected);
     }
@@ -907,4 +924,221 @@ fn players_past_two_gib_are_rejected() {
         matches!(result, Err(BootError::DoesNotFit { .. })),
         "player needing 0x8000_0400 bytes booted"
     );
+}
+
+/// Output started, then `setup`, then the square wave looping on each of
+/// `channels` at its volume.
+fn channels_score(setup: Program, channels: &[(Channel, u16)]) -> Program {
+    let program = setup.store_bytes(&SQUARE_WAVE, SAMPLE_ADDRESS);
+    channels
+        .iter()
+        .fold(program, |program, &(channel, volume)| {
+            start_looping_sample(program, channel, volume)
+        })
+        .branch_to_self()
+}
+
+fn started(setup: Program) -> Program {
+    send(setup, message::START_OUTPUT)
+}
+
+fn raw_options() -> SongOptions {
+    SongOptions {
+        filter: Filter::Off,
+        panning: Panning::HARD_STEREO,
+        ..SongOptions::default()
+    }
+}
+
+/// A level as the mix rounds it into a sample.
+fn sample_of(level: f32) -> i16 {
+    (level * 32768.0).round() as i16
+}
+
+// Invariant: unfiltered and unpanned, each side is the sum of its channels'
+// levels, so meters and scopes show what is heard.
+#[test]
+fn channel_levels_add_up_to_the_mix() -> Result<(), BootError> {
+    let score = channels_score(
+        started(stand_in_score()),
+        &[
+            (Channel::Zero, LOUD),
+            (Channel::One, 40),
+            (Channel::Three, 20),
+        ],
+    );
+    let mut song = boot(&score, Some(&[0; 16]), &raw_options(), ())?;
+    let (frames, channels) = render_channels(&mut song, 2000);
+    assert!(has_sound(&frames));
+    for (frame, channel) in frames.iter().zip(&channels) {
+        let [zero, one, two, three] = channel.levels;
+        assert!(
+            (frame.left - sample_of(zero + three)).abs() <= 1,
+            "{frame:?} {channel:?}"
+        );
+        assert!(
+            (frame.right - sample_of(one + two)).abs() <= 1,
+            "{frame:?} {channel:?}"
+        );
+    }
+    Ok(())
+}
+
+// Invariant: a channel's level is its own; silent channels stay at zero.
+#[test]
+fn only_the_playing_channel_has_a_level() -> Result<(), BootError> {
+    for (index, channel) in Channel::ALL.into_iter().enumerate() {
+        let score = channels_score(started(stand_in_score()), &[(channel, LOUD)]);
+        let mut song = boot_plain(&score)?;
+        let (_, channels) = render_channels(&mut song, 2000);
+        for other in (0..4).filter(|&other| other != index) {
+            assert!(
+                channels.iter().all(|frame| frame.levels[other] == 0.0),
+                "{channel:?}"
+            );
+        }
+        assert!(
+            channels.iter().any(|frame| frame.levels[index] != 0.0),
+            "{channel:?}"
+        );
+    }
+    Ok(())
+}
+
+// Invariant: a channel modulating another is not heard, as Paula mutes it,
+// so it shows no level either.
+#[test]
+fn modulator_channels_are_silent() -> Result<(), BootError> {
+    use common::register::{AUDIO_CONTROL, MODULATE_PERIOD_0_TO_1, MODULATE_VOLUME_0_TO_1, SET};
+    let modulations = Channel::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, channel)| (channel, index, MODULATE_PERIOD_0_TO_1 << index))
+        .chain([(Channel::Zero, 0, MODULATE_VOLUME_0_TO_1)]);
+    for (channel, index, modulation) in modulations {
+        let setup =
+            started(stand_in_score()).move_word_to_absolute(SET | modulation, AUDIO_CONTROL);
+        let score = channels_score(setup, &[(channel, LOUD)]);
+        let mut song = boot_plain(&score)?;
+        let (_, channels) = render_channels(&mut song, 2000);
+        assert!(
+            channels.iter().all(|frame| frame.levels[index] == 0.0),
+            "{channel:?} {modulation:#x}"
+        );
+        let state = song.channels()[index];
+        assert!(state.modulates && state.dma, "{channel:?} {modulation:#x}");
+        assert_eq!(state.frequency(), None);
+    }
+    Ok(())
+}
+
+// Invariant: levels stop where the song does, like the mix, whatever
+// `channels`' length.
+#[test]
+fn channel_levels_stop_with_the_song() -> Result<(), BootError> {
+    let program = start_tone(started(stand_in_score())).wait_for_line(200);
+    let score = send(program, message::SONG_END).branch_to_self();
+    let mut song = boot_plain(&score)?;
+
+    let length = 2 * 312 * 227 / 80;
+    let mut frames = vec![StereoFrame::default(); length];
+    let mut stale = ChannelFrame::default();
+    stale.levels = [1.0; 4];
+    let mut channels = vec![stale; length + 10];
+    let played = song.render_with_channels(&mut frames, &mut channels).played;
+    assert!(played > 0 && played < length);
+    assert!(
+        channels[..played]
+            .iter()
+            .any(|frame| frame.levels[0] != 0.0)
+    );
+    assert!(
+        channels[played..]
+            .iter()
+            .all(|frame| *frame == ChannelFrame::default())
+    );
+    assert_eq!(song.channels(), [ChannelState::default(); 4]);
+    Ok(())
+}
+
+// Invariant: the snapshot shows the registers the guest wrote, volume as
+// Paula plays it (capped at full).
+#[test]
+fn channel_state_follows_the_registers() -> Result<(), BootError> {
+    let score = channels_score(started(stand_in_score()), &[(Channel::Two, 70)]);
+    let mut song = boot_plain(&score)?;
+    render(&mut song, 100);
+    let [zero, one, two, three] = song.channels();
+    assert_eq!(
+        (two.period, two.volume, two.dma, two.modulates),
+        (200, 64, true, false)
+    );
+    assert!(!zero.dma && !one.dma && !three.dma);
+    let hz = two.frequency().unwrap_or_default();
+    assert!((hz - 3_546_895.0 / 200.0).abs() < 0.01, "{hz}");
+    assert_eq!(ChannelState::default().frequency(), None);
+
+    // A channel's own DMA bit is not enough without the master switch.
+    use common::register::{DMA_CONTROL, DMA_MASTER_ENABLE};
+    let setup = started(stand_in_score()).store_bytes(&SQUARE_WAVE, SAMPLE_ADDRESS);
+    let score = start_looping_sample(setup, Channel::Two, LOUD)
+        .move_word_to_absolute(DMA_MASTER_ENABLE, DMA_CONTROL)
+        .branch_to_self();
+    let mut song = boot_plain(&score)?;
+    render(&mut song, 100);
+    let two = song.channels()[2];
+    assert!(!two.dma);
+    assert_eq!(two.frequency(), None);
+    Ok(())
+}
+
+// Paula reloads a period of 0 as 65,536 and plays it, slowly.
+#[test]
+fn period_zero_is_the_slowest_pitch() -> Result<(), BootError> {
+    use common::register::audio_period;
+    let setup = started(stand_in_score()).store_bytes(&SQUARE_WAVE, SAMPLE_ADDRESS);
+    let score = start_looping_sample(setup, Channel::One, LOUD)
+        .move_word_to_absolute(0, audio_period(Channel::One))
+        .branch_to_self();
+    let mut song = boot_plain(&score)?;
+    render(&mut song, 100);
+    let hz = song.channels()[1].frequency().unwrap_or_default();
+    assert!((hz - 3_546_895.0 / 65_536.0).abs() < 0.001, "{hz}");
+    Ok(())
+}
+
+// C5: a looping channel at volume 0 is not heard, so it has no pitch.
+#[test]
+fn silent_channel_has_no_frequency() -> Result<(), BootError> {
+    let score = channels_score(started(stand_in_score()), &[(Channel::One, 0)]);
+    let mut song = boot_plain(&score)?;
+    let (_, channels) = render_channels(&mut song, 100);
+    assert!(channels.iter().all(|frame| frame.levels == [0.0; 4]));
+    assert_eq!(
+        song.channels()[1].frequency(),
+        None,
+        "{:?}",
+        song.channels()[1]
+    );
+    Ok(())
+}
+
+// Invariant: the period is the one Paula plays, so an attached channel shows
+// the pitch its modulator sets rather than the one the guest wrote.
+#[test]
+fn attached_channel_reports_the_period_it_plays() -> Result<(), BootError> {
+    use common::register::{AUDIO_CONTROL, MODULATE_PERIOD_0_TO_1, SET};
+    let setup = started(stand_in_score())
+        .move_word_to_absolute(SET | MODULATE_PERIOD_0_TO_1, AUDIO_CONTROL);
+    let score = channels_score(setup, &[(Channel::One, LOUD), (Channel::Zero, LOUD)]);
+    let mut song = boot_plain(&score)?;
+    render(&mut song, 100);
+    // Channel 0's data words, the square wave's low half, set the period.
+    assert_eq!(
+        song.channels()[1].period,
+        0xC0C0,
+        "{:?}",
+        song.channels()[1]
+    );
+    Ok(())
 }

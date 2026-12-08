@@ -13,14 +13,14 @@ use cias::{CiaAddress, CiaInterrupts, Cias, in_cia_space};
 use emu198x_commodore_paula_8364::{
     AudioField, Paula8364,
     bits::{
-        INT_EXTER as EXTERNAL_REQUEST, INT_PORTS as PORTS_REQUEST, INT_SETCLR as SET_CLEAR,
-        INT_VERTB as VERTICAL_BLANK_REQUEST,
+        ADKCON_USE_PER, ADKCON_USE_VOL, DMA_AUD, DMA_MASTER, INT_EXTER as EXTERNAL_REQUEST,
+        INT_PORTS as PORTS_REQUEST, INT_SETCLR as SET_CLEAR, INT_VERTB as VERTICAL_BLANK_REQUEST,
     },
     decode::audio_register,
 };
 use m68k::AddressBus;
 
-use crate::{LoadError, Machine};
+use crate::{ChannelState, LoadError, Machine};
 
 const CHIP_RAM_SIZE: usize = Machine::CHIP_RAM_BYTES as usize;
 
@@ -75,6 +75,14 @@ impl AudioChannel {
     fn index(self) -> u8 {
         self as u8
     }
+
+    /// Whether, by ADKCON's `bits`, this channel drives the next one's
+    /// volume or period, which mutes it.
+    fn modulates(self, bits: u16) -> bool {
+        let index = usize::from(self.index());
+        let mask = ADKCON_USE_VOL.get(index).zip(ADKCON_USE_PER.get(index));
+        mask.is_some_and(|(volume, period)| bits & (volume | period) != 0)
+    }
 }
 
 /// DMA control (DMACON).
@@ -93,6 +101,11 @@ impl DmaControl {
 
     fn bits(self) -> u16 {
         self.0
+    }
+
+    fn audio_enabled(self, channel: AudioChannel) -> bool {
+        let own = DMA_AUD.get(usize::from(channel.index())).copied();
+        own.is_some_and(|own| self.0 & (DMA_MASTER | own) == DMA_MASTER | own)
     }
 }
 
@@ -262,14 +275,6 @@ impl<'a> GuestMemory<'a> {
     }
 }
 
-/// Output levels summed over some colour clocks; each clock contributes at
-/// most ±1.0 per side.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct StereoSum {
-    pub(crate) left: f32,
-    pub(crate) right: f32,
-}
-
 /// All chip state that a restart returns to power-on; chip RAM is not part
 /// of it.
 #[derive(Default)]
@@ -332,19 +337,51 @@ impl Board {
         self.chipset.paula.compute_ipl()
     }
 
-    /// Run the chipset for `colour_clocks` and return the summed output.
-    pub(crate) fn run(&mut self, colour_clocks: u32) -> StereoSum {
-        let mut sum = StereoSum::default();
+    /// Run the chipset for `colour_clocks`, adding each channel's output
+    /// level to `levels`.
+    ///
+    /// The mix is these levels' sum (0+3 left, 1+2 right, as the Amiga
+    /// wires them), so meters and what is heard come from one formula.
+    pub(crate) fn run(&mut self, colour_clocks: u32, levels: &mut [f32; 4]) {
         for _ in 0..colour_clocks {
             self.advance_colour_clock();
-            // The Paula crate wires channels 1+2 left and 0+3 right; the Amiga
-            // board (and C UADE) wire 0+3 left and 1+2 right.
-            let (channels_one_and_two, channels_zero_and_three) =
-                self.chipset.paula.mix_audio_stereo();
-            sum.left += channels_zero_and_three;
-            sum.right += channels_one_and_two;
+            self.add_channel_levels(levels);
         }
-        sum
+    }
+
+    /// Each channel's term in Paula's mix (the crate's `mix_sample`, halved
+    /// as in `mix_audio_stereo`, which sums two per side), with channels
+    /// that modulate another muted as there. The crate's host gains are
+    /// left out: they stay at their defaults, which change nothing.
+    fn add_channel_levels(&self, levels: &mut [f32; 4]) {
+        let paula = &self.chipset.paula;
+        let modulators = paula.adkcon();
+        for (channel, level) in AudioChannel::ALL.into_iter().zip(levels.iter_mut()) {
+            if channel.modulates(modulators) {
+                continue;
+            }
+            if let Some(state) = paula.audio_state(channel.index()) {
+                // Paula caps the volume at 64 when it is written.
+                let volume = f32::from(state.volume) / 64.0;
+                *level += f32::from(state.sample) / 128.0 * volume * 0.5;
+            }
+        }
+    }
+
+    /// Each channel's registers as Paula plays them.
+    pub(crate) fn channel_states(&self) -> [ChannelState; 4] {
+        let Chipset {
+            paula, dma_control, ..
+        } = &self.chipset;
+        AudioChannel::ALL.map(|channel| {
+            let state = paula.audio_state(channel.index());
+            ChannelState {
+                period: state.map_or(0, |state| state.period),
+                volume: state.map_or(0, |state| state.volume),
+                dma: dma_control.audio_enabled(channel),
+                modulates: channel.modulates(paula.adkcon()),
+            }
+        })
     }
 
     /// Grant this colour clock's audio DMA slot, if any, step Paula, and
