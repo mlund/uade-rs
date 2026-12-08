@@ -54,7 +54,10 @@ impl Program {
 
     /// `move.l #value,address.l`
     pub fn move_long_to_absolute(self, value: u32, address: u32) -> Self {
-        self.word(0x23FC).word((value >> 16) as u16).word(value as u16).long(address)
+        self.word(0x23FC)
+            .word((value >> 16) as u16)
+            .word(value as u16)
+            .long(address)
     }
 
     /// `move.w address.l,d0`
@@ -78,7 +81,10 @@ impl Program {
     }
 
     pub fn bytes(&self) -> Vec<u8> {
-        self.words.iter().flat_map(|word| word.to_be_bytes()).collect()
+        self.words
+            .iter()
+            .flat_map(|word| word.to_be_bytes())
+            .collect()
     }
 }
 
@@ -115,7 +121,7 @@ pub fn rising_edges(samples: &[i16]) -> Vec<usize> {
     samples
         .windows(2)
         .enumerate()
-        .filter(|(_, pair)| pair[0] < 0 && pair[1] >= 0)
+        .filter(|(_, pair)| matches!(pair, [a, b] if *a < 0 && *b >= 0))
         .map(|(index, _)| index + 1)
         .collect()
 }

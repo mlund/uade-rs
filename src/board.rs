@@ -98,7 +98,10 @@ enum CustomRegister {
     /// ADKCON
     AudioControl,
     /// AUDxLCH .. AUDxDAT
-    Audio { channel: AudioChannel, field: AudioField },
+    Audio {
+        channel: AudioChannel,
+        field: AudioField,
+    },
 }
 
 impl CustomRegister {
@@ -114,7 +117,10 @@ impl CustomRegister {
             0x09E => Self::AudioControl,
             _ => {
                 let (index, field) = audio_register(offset)?;
-                Self::Audio { channel: AudioChannel::from_index(index)?, field }
+                Self::Audio {
+                    channel: AudioChannel::from_index(index)?,
+                    field,
+                }
             }
         })
     }

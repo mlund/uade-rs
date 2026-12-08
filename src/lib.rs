@@ -90,7 +90,12 @@ impl Machine {
     pub fn new() -> Self {
         let mut cpu = CpuCore::new();
         cpu.set_cpu_type(CpuType::M68020);
-        Self { cpu, board: Board::new(), running: false, cpu_cycle_debt: 0 }
+        Self {
+            cpu,
+            board: Board::new(),
+            running: false,
+            cpu_cycle_debt: 0,
+        }
     }
 
     /// Copy `bytes` into chip RAM at `address`.
@@ -103,7 +108,10 @@ impl Machine {
         if self.board.load(address, bytes) {
             Ok(())
         } else {
-            Err(LoadError::OutOfRange { address, length: bytes.len() })
+            Err(LoadError::OutOfRange {
+                address,
+                length: bytes.len(),
+            })
         }
     }
 
@@ -138,7 +146,10 @@ impl Machine {
             }
         }
         let average = COLOUR_CLOCKS_PER_FRAME as f32;
-        StereoFrame { left: to_sample(left / average), right: to_sample(right / average) }
+        StereoFrame {
+            left: to_sample(left / average),
+            right: to_sample(right / average),
+        }
     }
 
     fn run_cpu(&mut self, colour_clocks: u32) {
@@ -155,7 +166,11 @@ impl Machine {
         self.cpu_cycle_debt = (spent - budget).max(0);
         // Overshoot is at most one instruction or exception; anything larger
         // means cycles are being invented and audio timing would drift.
-        debug_assert!(self.cpu_cycle_debt <= MAX_INSTRUCTION_CYCLES, "{}", self.cpu_cycle_debt);
+        debug_assert!(
+            self.cpu_cycle_debt <= MAX_INSTRUCTION_CYCLES,
+            "{}",
+            self.cpu_cycle_debt
+        );
     }
 }
 
