@@ -157,7 +157,6 @@ impl Machine {
         self.cpu.set_sp(Self::CHIP_RAM_BYTES);
         self.cpu.pc = entry;
         self.cpu_cycle_debt = 0;
-        self.output.reset();
         self.running = true;
     }
 

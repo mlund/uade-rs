@@ -474,6 +474,12 @@ fn led_filter_follows_cia_port_a() {
     assert!(energy(&led_on) < 0.95 * energy(&raw));
     let led_off = tone_through(led(0xFE), Filter::A1200, Panning::HARD_STEREO);
     assert_eq!(led_off, raw);
+    // Only CIA-A's port A drives the LED, not CIA-B's.
+    let cia_b = stand_in_score().move_byte_to_absolute(0xFC, 0xBF_D000);
+    assert_eq!(
+        tone_through(cia_b, Filter::A1200, Panning::HARD_STEREO),
+        raw
+    );
     // A RESET instruction leaves the LED as it was, as in UADE.
     let after_reset = tone_through(
         led(0xFC).reset_devices(),

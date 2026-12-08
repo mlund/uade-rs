@@ -100,6 +100,19 @@ fn players_can_set_filter_and_panning() {
          Wide\tprefixes=w\ta1200\tno_panning\n\
          Broken\tprefixes=x\tpanning=3\n",
     );
+    let settings = |name| {
+        catalog
+            .player(name)
+            .map(|player| player.settings().to_vec())
+    };
+    assert_eq!(
+        settings("Bright"),
+        Some(vec![
+            PlayerSetting::Filter(Filter::Off),
+            PlayerSetting::Filter(Filter::A500),
+            PlayerSetting::Panning(Panning::new(1.0).unwrap_or(Panning::HARD_STEREO)),
+        ])
+    );
     let options = |name| catalog.player(name).map(|player| player.song_options());
     let bright = options("Bright");
     assert_eq!(bright.as_ref().map(|o| o.filter), Some(Filter::Off));

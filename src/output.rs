@@ -42,12 +42,6 @@ impl Panning {
         let mix = (amount * 128.0) as i32;
         (0.0..=2.0).contains(&amount).then_some(Self { mix })
     }
-
-    /// The amount, as [`new`](Self::new) took it, to UADE's precision.
-    #[must_use]
-    pub fn amount(self) -> f32 {
-        self.mix as f32 / 128.0
-    }
 }
 
 impl Default for Panning {
@@ -68,8 +62,8 @@ const LED_CUTOFF_HZ: f64 = 7000.0;
 const DENORMAL_OFFSET: f32 = 1e-10 / 32768.0;
 
 /// One-pole low-pass weight for `cutoff_hz`: the new input's share of the
-/// output, with the bilinear transform's warping undone so `cutoff_hz` is
-/// the -3 dB point (UADE `rc_calculate_a0`).
+/// output, frequency-warped as UADE's `rc_calculate_a0` does. UADE's
+/// cut-offs are tuned to this formula, not exact -3 dB points.
 fn one_pole_weight(cutoff_hz: f64) -> f32 {
     let rate = Machine::FRAMES_PER_SECOND;
     if cutoff_hz >= rate / 2.0 {
@@ -155,11 +149,6 @@ impl OutputStage {
     /// Paula's raw output, as [`Machine`] gives it unless told otherwise.
     pub(crate) fn raw() -> Self {
         Self::new(Filter::Off, Panning::HARD_STEREO)
-    }
-
-    /// Forget the past output, as at power-on.
-    pub(crate) fn reset(&mut self) {
-        self.sides = [FilterState::default(); 2];
     }
 
     /// One frame's levels (±1.0 full scale), filtered then panned.
