@@ -3,8 +3,8 @@
 mod common;
 
 use common::{
-    Channel, PROGRAM_ADDRESS, Program, SAMPLE_ADDRESS, SQUARE_WAVE, extremes, register,
-    rising_edges, start_square_wave, status,
+    Channel, PROGRAM_ADDRESS, Program, SAMPLE_ADDRESS, SQUARE_WAVE, extremes, positive_peaks,
+    register, rising_edges, start_square_wave, status,
 };
 use proptest::prelude::*;
 use uade_core::{LoadError, Machine, StereoFrame};
@@ -48,7 +48,7 @@ fn render_after_settling(machine: &mut Machine, count: usize) -> Vec<StereoFrame
     frames
 }
 
-fn left_extremes(frames: &[StereoFrame]) -> (i16, i16) {
+fn left_extremes(frames: &[StereoFrame]) -> Option<(i16, i16)> {
     extremes(frames.iter().map(|frame| frame.left))
 }
 
@@ -67,7 +67,7 @@ fn dma_square_wave_has_expected_period_and_amplitude() -> Result<(), LoadError> 
 
     // Sample $40 at full volume is half of one channel's range; a side
     // sums two channels, so it is a quarter of full scale (32768 / 4).
-    assert_eq!(left_extremes(&frames), (8192, -8192));
+    assert_eq!(left_extremes(&frames), Some((8192, -8192)));
 
     // 8 bytes x 200 colour clocks = 1600 colour clocks = 20 frames of 80.
     let left: Vec<i16> = frames.iter().map(|frame| frame.left).collect();
@@ -131,7 +131,7 @@ fn audio_interrupt_reaches_handler() -> Result<(), LoadError> {
     )?;
 
     let frames = render_after_settling(&mut machine, 100);
-    assert_eq!(left_extremes(&frames), (4096, -4096));
+    assert_eq!(left_extremes(&frames), Some((4096, -4096)));
     Ok(())
 }
 
@@ -158,7 +158,7 @@ fn failed_load_leaves_memory_unchanged() -> Result<(), LoadError> {
 }
 
 // Invariant: guest accesses outside chip RAM and known registers are
-// harmless; the CPU keeps running.
+// harmless and read as zero; the CPU keeps running.
 #[test]
 fn program_touching_unmapped_memory_keeps_running() -> Result<(), LoadError> {
     let unmapped = [0xF0_0000, 0xFF_FFFC, 0xDF_F1F0, 0xFFFF_FFFE];
@@ -166,13 +166,15 @@ fn program_touching_unmapped_memory_keeps_running() -> Result<(), LoadError> {
     for address in unmapped {
         program = program
             .move_word_to_absolute(0x1234, address)
-            .move_word_from_absolute(address);
+            // Unmapped reads give zero; anything else parks the CPU silently.
+            .move_word_from_absolute(address)
+            .park_if_not_zero();
     }
     let program = start_square_wave(program, Channel::Zero, 64).branch_to_self();
 
     let mut machine = running_with_square_wave(&program)?;
     let frames = render_after_settling(&mut machine, 100);
-    assert_eq!(left_extremes(&frames), (8192, -8192));
+    assert_eq!(left_extremes(&frames), Some((8192, -8192)));
     Ok(())
 }
 
@@ -209,5 +211,137 @@ fn restart_silences_previous_run() -> Result<(), LoadError> {
     machine.start(PROGRAM_ADDRESS);
     let frames = render_after_settling(&mut machine, 100);
     assert!(frames.iter().all(|frame| *frame == SILENCE));
+    Ok(())
+}
+
+const VOLUME_ADDRESS: u32 = 0x3100;
+const LOUD: u16 = 64;
+const QUIET: u16 = 32;
+
+// Invariant: each interrupt Paula raises runs the handler exactly once.
+// Channel 0 interrupts once per loop of its sample; the handler toggles the
+// volume between loud and quiet, so loops alternate. A handler run twice
+// per interrupt would toggle back and every loop would stay loud.
+#[test]
+fn each_audio_interrupt_runs_handler_once() -> Result<(), LoadError> {
+    let handler = Program::new()
+        .exclusive_or_word_at_absolute(LOUD ^ QUIET, VOLUME_ADDRESS)
+        .copy_word(VOLUME_ADDRESS, register::audio_volume(Channel::Zero))
+        .move_word_to_absolute(Channel::Zero.interrupt_bit(), register::INTERRUPT_REQUEST)
+        .return_from_exception();
+    let enable_interrupt = Program::new().move_word_to_absolute(
+        register::SET | register::INTERRUPT_MASTER_ENABLE | Channel::Zero.interrupt_bit(),
+        register::INTERRUPT_ENABLE,
+    );
+    let program = start_square_wave(enable_interrupt, Channel::Zero, LOUD)
+        .move_to_status_register(status::SUPERVISOR_INTERRUPTS_ENABLED)
+        .branch_to_self();
+
+    let mut machine = started_machine(
+        PROGRAM_ADDRESS,
+        &[
+            (PROGRAM_ADDRESS, &program.bytes()),
+            (SAMPLE_ADDRESS, &SQUARE_WAVE),
+            (HANDLER_ADDRESS, &handler.bytes()),
+            (LEVEL_4_VECTOR, &HANDLER_ADDRESS.to_be_bytes()),
+            (VOLUME_ADDRESS, &LOUD.to_be_bytes()),
+        ],
+    )?;
+
+    // Each positive half-cycle's peak shows that loop's volume.
+    let frames = render_after_settling(&mut machine, 400);
+    let left: Vec<i16> = frames.iter().map(|frame| frame.left).collect();
+    let peaks = positive_peaks(&left);
+    assert!(peaks.len() >= 15, "{peaks:?}");
+    assert!(
+        peaks.windows(2).all(|pair| pair[0] != pair[1]),
+        "volume must alternate loop by loop: {peaks:?}"
+    );
+    Ok(())
+}
+
+/// Frames per PAL scan line: 227 colour clocks / 80.
+const FRAMES_PER_LINE: f64 = 227.0 / 80.0;
+
+// Replayers time register writes by polling the beam position; it must
+// advance, or such a wait never ends.
+#[test]
+fn beam_wait_finishes_at_the_awaited_line() -> Result<(), LoadError> {
+    const LINE: u8 = 0x80;
+    let program =
+        start_square_wave(Program::new().wait_for_line(LINE), Channel::Zero, 64).branch_to_self();
+    let mut machine = running_with_square_wave(&program)?;
+
+    let mut frames = vec![StereoFrame::default(); 1000];
+    machine.render(&mut frames);
+    let first_sound = frames.iter().position(|frame| frame.left != 0);
+    let line_reached = (f64::from(LINE) * FRAMES_PER_LINE) as usize;
+    // DMA start-up: two words fetched, one DMA slot per line, then one
+    // sample period (200 colour clocks = 2.5 frames) before the first byte.
+    let startup = (2.0 * FRAMES_PER_LINE + 2.5).ceil() as usize;
+    assert!(
+        first_sound.is_some_and(|frame| (line_reached..=line_reached + startup).contains(&frame)),
+        "sound starts at {first_sound:?}, line reached at frame {line_reached}"
+    );
+    Ok(())
+}
+
+const QUIET_SQUARE_ADDRESS: u32 = 0x2100;
+const QUIET_SQUARE: [u8; 8] = [0x20, 0x20, 0x20, 0x20, 0xE0, 0xE0, 0xE0, 0xE0];
+
+// Switching a channel off and on again, however quickly, restarts it from
+// its new location instead of finishing the old sample's loop.
+#[test]
+fn dma_off_and_on_restarts_channel_at_new_sample() -> Result<(), LoadError> {
+    const LINE: u8 = 0x80;
+    let program = start_square_wave(Program::new(), Channel::Zero, 64)
+        .wait_for_line(LINE)
+        // A new location only takes effect when the channel restarts.
+        .move_long_to_absolute(
+            QUIET_SQUARE_ADDRESS,
+            register::audio_location(Channel::Zero),
+        )
+        .move_word_to_absolute(Channel::Zero.dma_bit(), register::DMA_CONTROL)
+        .move_word_to_absolute(
+            register::SET | register::DMA_MASTER_ENABLE | Channel::Zero.dma_bit(),
+            register::DMA_CONTROL,
+        )
+        .branch_to_self();
+    let mut machine = started_machine(
+        PROGRAM_ADDRESS,
+        &[
+            (PROGRAM_ADDRESS, &program.bytes()),
+            (SAMPLE_ADDRESS, &SQUARE_WAVE),
+            (QUIET_SQUARE_ADDRESS, &QUIET_SQUARE),
+        ],
+    )?;
+
+    let mut frames = vec![StereoFrame::default(); 600];
+    machine.render(&mut frames);
+    let line_reached = (f64::from(LINE) * FRAMES_PER_LINE) as usize;
+    let startup = (2.0 * FRAMES_PER_LINE + 2.5).ceil() as usize;
+    let first_quiet = frames
+        .iter()
+        .skip(line_reached)
+        .position(|frame| frame.left.abs() == 4096)
+        .map(|offset| line_reached + offset);
+    assert!(
+        first_quiet.is_some_and(|frame| frame <= line_reached + startup),
+        "new sample starts at {first_quiet:?}, line reached at frame {line_reached}"
+    );
+    Ok(())
+}
+
+// A 512 KiB Agnus drives 19 address lines, so audio DMA ignores higher
+// location bits and still finds the sample.
+#[test]
+fn audio_dma_ignores_location_bits_beyond_chip_ram() -> Result<(), LoadError> {
+    let mirrored = SAMPLE_ADDRESS | Machine::CHIP_RAM_BYTES;
+    let program = start_square_wave(Program::new(), Channel::Zero, 64)
+        .move_long_to_absolute(mirrored, register::audio_location(Channel::Zero))
+        .branch_to_self();
+    let mut machine = running_with_square_wave(&program)?;
+    let frames = render_after_settling(&mut machine, 100);
+    assert_eq!(left_extremes(&frames), Some((8192, -8192)));
     Ok(())
 }

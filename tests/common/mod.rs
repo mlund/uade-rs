@@ -32,6 +32,9 @@ pub mod register {
     use super::Channel;
 
     pub const DMA_CONTROL: u32 = 0xDF_F096;
+    /// Beam position: line counter (low 8 bits) in the high byte,
+    /// horizontal position in the low byte.
+    pub const BEAM_POSITION: u32 = 0xDF_F006;
     pub const INTERRUPT_ENABLE: u32 = 0xDF_F09A;
     pub const INTERRUPT_REQUEST: u32 = 0xDF_F09C;
 
@@ -100,6 +103,16 @@ impl Program {
             .long(address)
     }
 
+    /// `eori.w #value,address.l`
+    pub fn exclusive_or_word_at_absolute(self, value: u16, address: u32) -> Self {
+        self.word(0x0A79).word(value).long(address)
+    }
+
+    /// `move.w source.l,destination.l`
+    pub fn copy_word(self, source: u32, destination: u32) -> Self {
+        self.word(0x33F9).long(source).long(destination)
+    }
+
     /// `move.w address.l,d0`
     pub fn move_word_from_absolute(self, address: u32) -> Self {
         self.word(0x3039).long(address)
@@ -108,6 +121,20 @@ impl Program {
     /// `move.w #value,sr`
     pub fn move_to_status_register(self, value: u16) -> Self {
         self.word(0x46FC).word(value)
+    }
+
+    /// Loop until the beam's line counter (low 8 bits) equals `line`:
+    /// `.wait: cmpi.b #line,$DFF006.l / bne.s .wait`
+    pub fn wait_for_line(self, line: u8) -> Self {
+        self.word(0x0C39)
+            .word(u16::from(line))
+            .long(register::BEAM_POSITION)
+            .word(0x66F6)
+    }
+
+    /// `bne.s *`: park the CPU if the last result was non-zero.
+    pub fn park_if_not_zero(self) -> Self {
+        self.word(0x66FE)
     }
 
     /// `bra.s *`: park the CPU.
@@ -151,10 +178,11 @@ pub fn start_square_wave(program: Program, channel: Channel, volume: u16) -> Pro
         )
 }
 
-/// Peak and trough of a stretch of one stereo side.
-pub fn extremes(samples: impl Iterator<Item = i16>) -> (i16, i16) {
-    samples.fold((i16::MIN, i16::MAX), |(max, min), sample| {
-        (max.max(sample), min.min(sample))
+/// Peak and trough of a stretch of one stereo side; `None` if empty.
+pub fn extremes(samples: impl Iterator<Item = i16>) -> Option<(i16, i16)> {
+    samples.fold(None, |range, sample| match range {
+        None => Some((sample, sample)),
+        Some((max, min)) => Some((max.max(sample), min.min(sample))),
     })
 }
 
@@ -165,5 +193,13 @@ pub fn rising_edges(samples: &[i16]) -> Vec<usize> {
         .enumerate()
         .filter(|(_, pair)| matches!(pair, [a, b] if *a < 0 && *b >= 0))
         .map(|(index, _)| index + 1)
+        .collect()
+}
+
+/// The peak of each run of positive samples.
+pub fn positive_peaks(samples: &[i16]) -> Vec<i16> {
+    samples
+        .split(|sample| *sample <= 0)
+        .filter_map(|run| run.iter().copied().max())
         .collect()
 }

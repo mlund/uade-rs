@@ -7,7 +7,7 @@
 mod board;
 
 use board::Board;
-use m68k::{CpuCore, CpuType};
+use m68k::{CpuCore, CpuType, CycleBatchExit};
 
 /// PAL colour clock: Paula's and Agnus's time base.
 const PAL_COLOUR_CLOCK_HZ: f64 = 3_546_895.0;
@@ -135,6 +135,7 @@ impl Machine {
     pub fn start(&mut self, entry: u32) {
         self.board.reset_chipset();
         self.cpu.pulse_reset();
+        self.cpu.set_irq(0);
         self.cpu.set_sr(SUPERVISOR_INTERRUPTS_MASKED);
         self.cpu.set_sp(Self::CHIP_RAM_BYTES);
         self.cpu.pc = entry;
@@ -169,14 +170,21 @@ impl Machine {
         if !self.running {
             return;
         }
-        self.cpu.set_irq(self.board.interrupt_level());
-        let budget = colour_clocks as i32 * CPU_CYCLES_PER_COLOUR_CLOCK - self.cpu_cycle_debt;
-        if budget <= 0 {
-            self.cpu_cycle_debt = -budget;
-            return;
+        let mut remaining =
+            colour_clocks as i32 * CPU_CYCLES_PER_COLOUR_CLOCK - self.cpu_cycle_debt;
+        while remaining > 0 {
+            // The core latches the level until it takes an interrupt, so it
+            // must be refreshed whenever Paula's request can have changed:
+            // at every slice and after every interrupt-register write.
+            self.cpu.set_irq(self.board.interrupt_level());
+            let batch = self.cpu.run_for_cycles(&mut self.board, remaining);
+            let spent = batch.cycles + self.finish_batch(batch.exit, remaining);
+            if spent <= 0 {
+                break;
+            }
+            remaining -= spent;
         }
-        let spent = self.cpu.execute(&mut self.board, budget);
-        self.cpu_cycle_debt = (spent - budget).max(0);
+        self.cpu_cycle_debt = (-remaining).max(0);
         // Overshoot is at most one instruction or exception; anything larger
         // means cycles are being invented and audio timing would drift.
         debug_assert!(
@@ -184,6 +192,24 @@ impl Machine {
             "{}",
             self.cpu_cycle_debt
         );
+    }
+
+    /// Extra cycles spent handling why a batch stopped. Trapping
+    /// instructions are taken as ordinary exceptions through the guest's
+    /// vectors; a stopped CPU idles for the rest of the slice.
+    fn finish_batch(&mut self, exit: CycleBatchExit, remaining: i32) -> i32 {
+        let bus = &mut self.board;
+        match exit {
+            CycleBatchExit::BudgetExhausted | CycleBatchExit::BoundaryRequested => 0,
+            CycleBatchExit::Stopped => remaining,
+            CycleBatchExit::AlineTrap { .. } => self.cpu.take_aline_exception(bus),
+            CycleBatchExit::FlineTrap { .. } => self.cpu.take_fline_exception(bus),
+            CycleBatchExit::TrapInstruction { trap_num } => {
+                self.cpu.take_trap_exception(bus, trap_num)
+            }
+            CycleBatchExit::Breakpoint { .. } => self.cpu.take_bkpt_exception(bus),
+            CycleBatchExit::IllegalInstruction { .. } => self.cpu.take_illegal_exception(bus),
+        }
     }
 }
 
