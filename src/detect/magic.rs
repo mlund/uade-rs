@@ -13,6 +13,8 @@
 mod tfmx;
 mod trackers;
 
+use crate::bytes::Content;
+
 /// What the content says about a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Magic {
@@ -39,60 +41,6 @@ enum Outcome {
     Tentative(&'static str),
     /// The search ends here, with or without a result.
     Decided(Option<Magic>),
-}
-
-/// Bounds-checked reads; bytes past the end never match (C reads past
-/// short files into whatever follows).
-struct Content<'a>(&'a [u8]);
-
-impl Content<'_> {
-    fn byte(&self, offset: usize) -> Option<u8> {
-        self.0.get(offset).copied()
-    }
-
-    fn bytes(&self, offset: usize, length: usize) -> Option<&[u8]> {
-        self.0.get(offset..offset.checked_add(length)?)
-    }
-
-    fn has(&self, offset: usize, pattern: &[u8]) -> bool {
-        self.bytes(offset, pattern.len()) == Some(pattern)
-    }
-
-    fn has_all(&self, pieces: &[(usize, &[u8])]) -> bool {
-        pieces
-            .iter()
-            .all(|(offset, pattern)| self.has(*offset, pattern))
-    }
-
-    fn word(&self, offset: usize) -> Option<u16> {
-        Some(u16::from_be_bytes(self.bytes(offset, 2)?.try_into().ok()?))
-    }
-
-    fn long(&self, offset: usize) -> Option<u32> {
-        Some(u32::from_be_bytes(self.bytes(offset, 4)?.try_into().ok()?))
-    }
-
-    /// A long as C's `int`: UADE's TFMX checks compare some signed.
-    fn signed(&self, offset: usize) -> Option<i64> {
-        Some(i32::from_be_bytes(self.bytes(offset, 4)?.try_into().ok()?).into())
-    }
-
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// UADE's `at < size - margin` is unsigned: a file shorter than `margin`
-    /// wraps the subtraction, so every `at` passes. The reads are bounds-checked.
-    fn before_end(&self, at: usize, margin: usize) -> bool {
-        self.len()
-            .checked_sub(margin)
-            .is_none_or(|limit| at < limit)
-    }
-
-    /// The length, for comparing with signed offsets.
-    fn signed_len(&self) -> i64 {
-        i64::try_from(self.len()).unwrap_or(i64::MAX)
-    }
 }
 
 fn format(tag: &'static str) -> Outcome {

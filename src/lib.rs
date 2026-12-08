@@ -13,13 +13,16 @@
 #![deny(missing_docs)]
 
 mod board;
+mod bytes;
 mod channels;
 mod detect;
+mod info;
 mod output;
 mod song;
 
 pub use channels::{ChannelFrame, ChannelState};
 pub use detect::{DetectedBy, Detection, NotDetected, Player, PlayerCatalog, PlayerSetting};
+pub use info::{ModuleInfo, Sample, SampleDetails};
 pub use output::{Filter, Panning};
 
 use board::{Board, GuestMemory};

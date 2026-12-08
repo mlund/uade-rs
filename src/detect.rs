@@ -7,6 +7,16 @@
 
 mod magic;
 
+/// The format UADE's content check names `module`, for parsers that pick
+/// by it as songinfo.c does. Where only a companion file could tell two
+/// tags apart, either will do: both name the same kind of module.
+pub(crate) fn content_tag(module: &[u8]) -> Option<&'static str> {
+    match magic::identify(module)? {
+        Magic::Format(tag) | Magic::Beside { present: tag, .. } => Some(tag),
+        Magic::Packed | Magic::Rejected => None,
+    }
+}
+
 use crate::{CompanionFiles, CompanionPath, Filter, Panning, SongOptions};
 use magic::Magic;
 

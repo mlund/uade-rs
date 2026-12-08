@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use uade_core::{Filter, Machine, Panning, Status, StereoFrame};
+use uade_core::{Filter, Machine, ModuleInfo, Panning, PlayerCatalog, Status, StereoFrame};
 
 use crate::boot::{Request, boot, player_catalog};
 use crate::companions::{DiskCompanions, amiga_path};
@@ -65,6 +65,11 @@ enum Command {
         /// Module files.
         #[arg(required = true)]
         modules: Vec<PathBuf>,
+    },
+    /// Show what a module says about itself: title, author, samples.
+    Info {
+        /// The module file.
+        module: PathBuf,
     },
     /// List the players available.
     Players,
@@ -162,6 +167,7 @@ fn run(cli: Cli) -> Result<(), String> {
             seconds,
         } => render(&files, &song, &output, seconds),
         Command::Detect { modules } => detect(&files, &modules),
+        Command::Info { module } => info(&files, &module),
         Command::Players => {
             for name in files.player_names() {
                 println!("{name}");
@@ -206,14 +212,7 @@ fn detect(files: &UadeFiles, modules: &[PathBuf]) -> Result<(), String> {
     for path in modules {
         let found = std::fs::read(path)
             .map_err(|error| error.to_string())
-            .and_then(|module| {
-                let directory = path.parent().map(Path::to_path_buf).unwrap_or_default();
-                let mut companions = DiskCompanions::new(files.clone(), directory);
-                catalog
-                    .detect_with_companions(&module, &amiga_path(path), &mut companions)
-                    .map(|detection| detection.player.name().to_owned())
-                    .map_err(|why| why.to_string())
-            });
+            .and_then(|module| player_for(&catalog, files, path, &module));
         match found {
             Ok(player) => println!("{}: {player}", path.display()),
             Err(why) => {
@@ -227,4 +226,64 @@ fn detect(files: &UadeFiles, modules: &[PathBuf]) -> Result<(), String> {
     } else {
         Err("some modules have no player".to_owned())
     }
+}
+
+/// The player detection picks for `module`, read from `path`.
+fn player_for(
+    catalog: &PlayerCatalog,
+    files: &UadeFiles,
+    path: &Path,
+    module: &[u8],
+) -> Result<String, String> {
+    let directory = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut companions = DiskCompanions::new(files.clone(), directory);
+    catalog
+        .detect_with_companions(module, &amiga_path(path), &mut companions)
+        .map(|detection| detection.player.name().to_owned())
+        .map_err(|why| why.to_string())
+}
+
+fn info(files: &UadeFiles, path: &Path) -> Result<(), String> {
+    let module = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    // The module's own text needs no players, so a missing catalog only
+    // costs the player line.
+    let player = player_catalog(files)
+        .and_then(|catalog| player_for(&catalog, files, path, &module))
+        .unwrap_or_else(|why| format!("none ({why})"));
+    line("player", player);
+    let info = ModuleInfo::read(&module);
+    let fields = [
+        ("title", &info.title),
+        ("author", &info.author),
+        ("version", &info.version),
+        ("remarks", &info.remarks),
+    ];
+    for (label, value) in fields {
+        if let Some(value) = value {
+            line(label, value);
+        }
+    }
+    if let Some(positions) = info.positions {
+        line("positions", positions);
+    }
+    for (number, sample) in (1..).zip(&info.samples) {
+        match sample.details {
+            Some(details) => println!(
+                "{number:>3} {:<30} {:>7} vol {:>2} fine {:>2} loop {} +{}",
+                sample.name,
+                details.length,
+                details.volume,
+                details.finetune,
+                details.loop_start,
+                details.loop_length
+            ),
+            None => println!("{number:>3} {}", sample.name),
+        }
+    }
+    Ok(())
+}
+
+/// One `label: value` line of `info`, values aligned.
+fn line(label: &str, value: impl std::fmt::Display) {
+    println!("{:<10} {value}", format!("{label}:"));
 }
