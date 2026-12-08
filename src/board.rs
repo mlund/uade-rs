@@ -29,8 +29,8 @@ const CHIP_RAM_SIZE: usize = Machine::CHIP_RAM_BYTES as usize;
 const CHIP_ADDRESS_MASK: u32 = Machine::CHIP_RAM_BYTES - 1;
 const _: () = assert!(Machine::CHIP_RAM_BYTES.is_power_of_two());
 
-/// Colour clocks in one PAL scan line (the real line alternates 227/228;
-/// audio only needs each channel's slot to recur once a line).
+/// Colour clocks in one PAL scan line. Every PAL line has 227, as in UADE
+/// (`MAXHPOS_PAL`); only NTSC alternates 227 and 228.
 const COLOUR_CLOCKS_PER_LINE: u16 = 227;
 
 /// Lines in one PAL frame (non-interlaced).
