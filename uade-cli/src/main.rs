@@ -1,0 +1,189 @@
+//! `uade-rs`: play Amiga music with UADE's eagleplayers, emulated by
+//! `uade-core`.
+
+mod boot;
+mod companions;
+mod files;
+#[cfg(feature = "playback")]
+mod play;
+#[cfg(feature = "playback")]
+mod resample;
+mod wav;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Args, Parser, Subcommand};
+use uade_core::{Machine, Status, StereoFrame};
+
+use crate::boot::{Request, boot, player_catalog};
+use crate::files::UadeFiles;
+
+#[derive(Parser)]
+#[command(
+    name = "uade-rs",
+    version,
+    about = "Play Amiga music with UADE's players"
+)]
+struct Cli {
+    /// A UADE installation or checkout to use instead of the built-in
+    /// players (default: $UADE_DIR).
+    #[arg(long, global = true, value_name = "DIR")]
+    uade_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Play a module through the sound card.
+    #[cfg(feature = "playback")]
+    Play {
+        #[command(flatten)]
+        song: SongArgs,
+        /// Stop after this many seconds (default: when the song ends).
+        #[arg(long, value_parser = parse_seconds)]
+        seconds: Option<f64>,
+    },
+    /// Render a module to a 16-bit stereo WAV file.
+    Render {
+        #[command(flatten)]
+        song: SongArgs,
+        /// The WAV file to write.
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Seconds to render, fewer if the song ends first.
+        #[arg(long, default_value_t = 60.0, value_parser = parse_seconds)]
+        seconds: f64,
+    },
+    /// Show which player each module would be played with.
+    Detect {
+        /// Module files.
+        #[arg(required = true)]
+        modules: Vec<PathBuf>,
+    },
+    /// List the players available.
+    Players,
+}
+
+#[derive(Args)]
+struct SongArgs {
+    /// The module file.
+    module: PathBuf,
+    /// Use this player (an eagleplayer.conf name) instead of detecting one.
+    #[arg(long)]
+    player: Option<String>,
+    /// The subsong to play (default: the player's).
+    #[arg(long)]
+    subsong: Option<u32>,
+}
+
+fn parse_seconds(text: &str) -> Result<f64, String> {
+    let seconds: f64 = text.parse().map_err(|_| format!("not a number: {text}"))?;
+    if seconds.is_finite() && seconds >= 0.0 {
+        Ok(seconds)
+    } else {
+        Err("must be a finite number of seconds, zero or more".to_owned())
+    }
+}
+
+impl SongArgs {
+    fn request(&self) -> Request<'_> {
+        Request {
+            module: &self.module,
+            player: self.player.as_deref(),
+            subsong: self.subsong,
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("uade-rs: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<(), String> {
+    let files = UadeFiles::locate(cli.uade_dir.as_deref())?;
+    match cli.command {
+        #[cfg(feature = "playback")]
+        Command::Play { song, seconds } => {
+            let booted = boot(&files, &song.request())?;
+            eprintln!("{}: {}", song.module.display(), booted.player);
+            play::play(booted.song, seconds)
+        }
+        Command::Render {
+            song,
+            output,
+            seconds,
+        } => render(&files, &song, &output, seconds),
+        Command::Detect { modules } => detect(&files, &modules),
+        Command::Players => {
+            for name in files.player_names() {
+                println!("{name}");
+            }
+            Ok(())
+        }
+    }
+}
+
+fn render(
+    files: &UadeFiles,
+    song: &SongArgs,
+    output: &std::path::Path,
+    seconds: f64,
+) -> Result<(), String> {
+    let mut booted = boot(files, &song.request())?;
+    eprintln!("{}: {}", song.module.display(), booted.player);
+    let failed = |error: std::io::Error| format!("{}: {error}", output.display());
+    let file = std::fs::File::create(output).map_err(failed)?;
+    let rate = Machine::FRAMES_PER_SECOND.round() as u32;
+    let mut wav = wav::Writer::new(std::io::BufWriter::new(file), rate).map_err(failed)?;
+    // A second at a time, written as it comes.
+    let second = Machine::FRAMES_PER_SECOND.ceil() as usize;
+    let mut left = (seconds * Machine::FRAMES_PER_SECOND) as usize;
+    let mut piece = vec![StereoFrame::default(); second];
+    while left > 0 {
+        let frames = piece.get_mut(..second.min(left)).unwrap_or_default();
+        left -= frames.len();
+        let rendered = booted.song.render(frames);
+        wav.push(frames.get(..rendered.played).unwrap_or_default())
+            .map_err(failed)?;
+        if let Status::Ended(_) = rendered.status {
+            break;
+        }
+    }
+    wav.finish().map_err(failed)
+}
+
+fn detect(files: &UadeFiles, modules: &[PathBuf]) -> Result<(), String> {
+    let catalog = player_catalog(files)?;
+    let mut all_found = true;
+    for path in modules {
+        let found = std::fs::read(path)
+            .map_err(|error| error.to_string())
+            .and_then(|module| {
+                catalog
+                    .detect(&module, &path.to_string_lossy())
+                    .map(|detection| detection.player.name().to_owned())
+                    .map_err(|why| why.to_string())
+            });
+        match found {
+            Ok(player) => println!("{}: {player}", path.display()),
+            Err(why) => {
+                all_found = false;
+                println!("{}: {why}", path.display());
+            }
+        }
+    }
+    if all_found {
+        Ok(())
+    } else {
+        Err("some modules have no player".to_owned())
+    }
+}

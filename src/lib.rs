@@ -1,18 +1,23 @@
 //! A minimal Amiga for replaying music: a 68020 driving Paula over chip RAM,
 //! timed by the vertical blank and the two CIAs' timers.
 //!
-//! [`Machine`] is the whole interface. Load code and samples into chip RAM,
-//! start the CPU, then pull audio with [`Machine::render`]. The CPU core and
-//! Paula emulation are implementation details and never appear here.
+//! [`Song`] plays a module with one of UADE's eagleplayers, booted by
+//! UADE's score; [`PlayerCatalog`] picks the player from eagleplayer.conf.
+//! [`Machine`] is the bare machine underneath, for raw programs. The CPU
+//! core and Paula emulation are implementation details and never appear
+//! here.
 
 mod board;
+mod detect;
 mod song;
+
+pub use detect::{DetectedBy, Detection, NotDetected, Player, PlayerCatalog, PlayerSetting};
 
 use board::{Board, GuestMemory};
 use m68k::{CpuCore, CpuType, CycleBatchControl, CycleBatchExit};
 pub use song::{
-    BootError, CompanionFiles, EndReason, Song, SongFiles, SongInfo, SongOptions, Status,
-    SubsongRange,
+    BootError, CompanionFiles, CompanionPath, EndReason, Rendered, Song, SongFiles, SongInfo,
+    SongOptions, Status, SubsongRange,
 };
 
 /// PAL colour clock: Paula's and Agnus's time base.

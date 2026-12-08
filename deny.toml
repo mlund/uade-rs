@@ -18,6 +18,13 @@ multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 
+# Architecture: the library never depends on the command line or audio
+# output; only the CLI crate may.
+deny = [
+  { crate = "clap", wrappers = ["uade-cli"] },
+  { crate = "cpal", wrappers = ["uade-cli"] },
+]
+
 # The core must build for wasm32: m68k's JIT pulls in Cranelift, which
 # cannot target it.
 [[bans.features]]

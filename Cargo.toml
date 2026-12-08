@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "xtask"]
+members = [".", "xtask", "uade-cli"]
 
 [workspace.package]
 edition = "2024"
@@ -14,6 +14,8 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+# UADE's Amiga files are for the CLI and tests, not the library crate.
+exclude = ["/players", "/amigasrc", "/songs", "/eagleplayer.conf"]
 
 [dependencies]
 emu198x-commodore-paula-8364 = { version = "0.7.1", default-features = false }
@@ -44,3 +46,8 @@ missing_errors_doc = "warn"
 missing_panics_doc = "warn"
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
+
+# The real-player tests emulate ~20 s of Amiga time; an unoptimised CPU
+# core makes that half a minute. Optimise dependencies only.
+[profile.dev.package."*"]
+opt-level = 3

@@ -492,3 +492,9 @@ pub(crate) fn positive_peaks(samples: &[i16]) -> Vec<i16> {
         .filter_map(|run| run.iter().copied().max())
         .collect()
 }
+
+/// One of UADE's files this repository carries, as the C repository lays
+/// them out: score, players, eagleplayer.conf and the reference song.
+pub(crate) fn uade_file(path: &str) -> std::io::Result<Vec<u8>> {
+    std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+}

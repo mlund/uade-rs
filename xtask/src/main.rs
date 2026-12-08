@@ -8,8 +8,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-/// Feature sets to build and test. The crates have no features yet, so the
-/// default set is the only one.
+/// Feature sets to build and test across the workspace. The CLI without
+/// its default features is checked on its own below.
 const FEATURE_SETS: &[&[&str]] = &[&[]];
 
 /// Branch that `mutants` diffs against when none is given.
@@ -104,25 +104,23 @@ fn verify(semver: bool) -> bool {
     ));
 
     let mut skipped = Vec::new();
-    // Tests named `real_*` run UADE's own score and players, which are
-    // never vendored, so they only run against a checkout.
-    if env::var_os("UADE_DIR").is_some() {
-        checks.push(Check::new(
-            "test real_* (UADE_DIR)",
-            &[
-                "test",
-                "--workspace",
-                "--release",
-                "--",
-                "--ignored",
-                "real_",
-            ],
-        ));
-    } else {
-        skipped.push("end-to-end tests (set UADE_DIR to a UADE checkout)");
-    }
+    // Without the audio backend, e.g. where there is no ALSA.
+    checks.push(Check::new(
+        "clippy uade-cli no playback",
+        &[
+            "clippy",
+            "--package",
+            "uade-cli",
+            "--all-targets",
+            "--no-default-features",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    ));
     if has_subcommand("deny") {
-        checks.push(Check::new("deny", &["deny", "check"]));
+        // --workspace: by default only the root package's graph is checked.
+        checks.push(Check::new("deny", &["deny", "--workspace", "check"]));
     } else {
         skipped.push("deny (cargo-deny not installed)");
     }

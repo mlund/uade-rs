@@ -1,0 +1,28 @@
+[package]
+name = "uade-cli"
+version = "0.1.0"
+description = "Play Amiga music with UADE's players: the uade-rs command"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "uade-rs"
+path = "src/main.rs"
+
+[features]
+default = ["playback", "bundled-players"]
+# Play through the sound card (cpal); without it, only render to WAV.
+playback = ["dep:cpal"]
+# Build the repository's copy of UADE's score, players and eagleplayer.conf
+# into the binary. Players have mixed licences: see COPYING.uade.
+bundled-players = []
+
+[dependencies]
+uade-core = { path = ".." }
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+cpal = { version = "0.18.2", default-features = false, optional = true }
+
+[lints]
+workspace = true

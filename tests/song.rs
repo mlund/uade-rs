@@ -3,8 +3,8 @@
 //!
 //! Most tests boot a hand-encoded stand-in for score that checks what the
 //! host put in memory and sends messages the way score does (message
-//! number at $200, then `TRAP #5`). One test boots the real score and an
-//! AHX player from a UADE checkout named by `UADE_DIR`.
+//! number at $200, then `TRAP #5`). One test boots the real score and AHX
+//! player.
 
 #[expect(
     dead_code,
@@ -14,7 +14,9 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::{Channel, LOUD, Program, SAMPLE_ADDRESS, SQUARE_WAVE, start_looping_sample};
+use common::{
+    Channel, LOUD, Program, SAMPLE_ADDRESS, SQUARE_WAVE, start_looping_sample, uade_file,
+};
 use proptest::prelude::*;
 use uade_core::{
     BootError, CompanionFiles, EndReason, Song, SongFiles, SongInfo, SongOptions, Status,
@@ -29,7 +31,9 @@ mod mailbox {
     pub(crate) const RELOCATED_PLAYER: u32 = 0x10C;
     pub(crate) const SET_SUBSONG: u32 = 0x11C;
     pub(crate) const SUBSONG: u32 = 0x120;
+    pub(crate) const IGNORE_PLAYER_CHECK: u32 = 0x118;
     pub(crate) const NAME_POINTER: u32 = 0x128;
+    pub(crate) const SONG_END_ALLOWED: u32 = 0x12C;
     pub(crate) const MESSAGE: u32 = 0x200;
     pub(crate) const ARGUMENT_1: u32 = 0x204;
     pub(crate) const ARGUMENT_2: u32 = 0x208;
@@ -158,7 +162,7 @@ fn boot_plain(score: &Program) -> Result<Song, BootError> {
 /// Render `count` frames; the status after them.
 fn render(song: &mut Song, count: usize) -> (Vec<StereoFrame>, Status) {
     let mut frames = vec![StereoFrame::default(); count];
-    let status = song.render(&mut frames);
+    let status = song.render(&mut frames).status;
     (frames, status)
 }
 
@@ -253,7 +257,9 @@ fn mailbox_describes_the_layout() -> Result<(), BootError> {
             .park_unless_long_equals(mailbox::NAME, mailbox::NAME_POINTER)
             .park_unless_long_equals(u32::from_be_bytes(*b"AB\0\0"), mailbox::NAME)
             .park_unless_long_equals(0x1122_3344, 0xF000)
-            .park_unless_long_equals(0, mailbox::SET_SUBSONG),
+            .park_unless_long_equals(0, mailbox::SET_SUBSONG)
+            .park_unless_long_equals(0, mailbox::IGNORE_PLAYER_CHECK)
+            .park_unless_long_equals(1, mailbox::SONG_END_ALLOWED),
     );
     let module = [0x11, 0x22, 0x33, 0x44, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let mut song = boot(&score, Some(&module), &SongOptions::default(), ())?;
@@ -268,28 +274,101 @@ fn chosen_subsong_is_in_the_mailbox() -> Result<(), BootError> {
             .park_unless_long_equals(1, mailbox::SET_SUBSONG)
             .park_unless_long_equals(3, mailbox::SUBSONG),
     );
-    let options = SongOptions { subsong: Some(3) };
+    let options = SongOptions {
+        subsong: Some(3),
+        ..SongOptions::default()
+    };
     let mut song = boot(&score, Some(&[0; 16]), &options, ())?;
     assert!(plays(&mut song));
     Ok(())
 }
 
-// Invariant: output is silent until score reports the player started.
+// Invariant: what the machine does before START_OUTPUT is never heard;
+// boot runs through it, so the song begins with the player's output.
 #[test]
-fn silent_until_start_output() -> Result<(), BootError> {
-    let program = start_tone(stand_in_score())
-        .wait_for_line(200)
-        .wait_for_line(100);
-    let score = send(program, message::START_OUTPUT).branch_to_self();
+fn boot_runs_until_output_starts() -> Result<(), BootError> {
+    // Over a frame of silent set-up (line 100 of the next frame), then a
+    // tone and START_OUTPUT.
+    let program = stand_in_score().wait_for_line(200).wait_for_line(100);
+    let score = send(start_tone(program), message::START_OUTPUT).branch_to_self();
     let mut song = boot_plain(&score)?;
+    assert_eq!(song.status(), Status::Playing);
+    let (first, _) = render(&mut song, 100);
+    assert!(has_sound(&first), "song began before output started");
+    Ok(())
+}
 
-    // Line 100 of the second frame: well over 300 lines in.
-    let (before, status) = render(&mut song, 300 * 227 / 80);
-    assert!(!has_sound(&before), "heard before output started");
-    assert_eq!(status, Status::Starting);
-    let (after, status) = render(&mut song, 1000);
-    assert!(has_sound(&after));
-    assert_eq!(status, Status::Playing);
+// A player that never starts output fails boot rather than hang it.
+#[test]
+fn player_that_never_starts_fails_boot() {
+    let options = SongOptions {
+        start_limit: std::time::Duration::from_millis(100),
+        ..SongOptions::default()
+    };
+    let result = boot(&stand_in_score().branch_to_self(), None, &options, ());
+    assert_eq!(
+        result.err(),
+        Some(BootError::NotStarted(EndReason::NeverStarted))
+    );
+}
+
+// The limit is emulated time: output starting at line 200 of the first
+// frame (12.8 ms in) beats a 20 ms limit but not a 10 ms one.
+#[test]
+fn start_limit_counts_emulated_time() -> Result<(), BootError> {
+    let score = send(stand_in_score().wait_for_line(200), message::START_OUTPUT).branch_to_self();
+    let started = |milliseconds| {
+        let options = SongOptions {
+            start_limit: std::time::Duration::from_millis(milliseconds),
+            ..SongOptions::default()
+        };
+        boot(&score, None, &options, ()).map(|song| song.status())
+    };
+    assert_eq!(
+        started(10),
+        Err(BootError::NotStarted(EndReason::NeverStarted))
+    );
+    assert_eq!(started(20)?, Status::Playing);
+    Ok(())
+}
+
+// Eagleplayer.conf options reach score: `ignore_player_check` forces the
+// player past its module check, `broken_song_end` stops trusting its end.
+#[test]
+fn player_flags_are_in_the_mailbox() -> Result<(), BootError> {
+    let score = then_play(
+        stand_in_score()
+            .park_unless_long_equals(1, mailbox::IGNORE_PLAYER_CHECK)
+            .park_unless_long_equals(0, mailbox::SONG_END_ALLOWED),
+    );
+    let options = SongOptions {
+        ignore_player_check: true,
+        ignore_player_song_end: true,
+        ..SongOptions::default()
+    };
+    let mut song = boot(&score, Some(&[0; 16]), &options, ())?;
+    assert!(plays(&mut song));
+    Ok(())
+}
+
+// `epopt=` options are the player's answer to GET_INFO "eagleoptions":
+// each zero-terminated, all of them or (without room) none.
+#[test]
+fn player_options_answer_eagle_options() -> Result<(), BootError> {
+    let options = SongOptions {
+        player_options: vec!["type:st24".to_owned(), "x".to_owned()],
+        ..SongOptions::default()
+    };
+    let answered = get_info(b"EagleOptions\0", FILE_DESTINATION, 64, 12)
+        .park_unless_long_equals(u32::from_be_bytes(*b"type"), FILE_DESTINATION)
+        .park_unless_long_equals(u32::from_be_bytes(*b"st24"), FILE_DESTINATION + 5)
+        .park_unless_long_equals(u32::from_be_bytes(*b"\0x\0\0"), FILE_DESTINATION + 9);
+    let mut song = boot(&then_play(answered), Some(&[0; 16]), &options, ())?;
+    assert!(plays(&mut song));
+
+    let no_room = get_info(b"EagleOptions\0", FILE_DESTINATION, 11, u32::MAX);
+    let mut song = boot(&then_play(no_room), Some(&[0; 16]), &options, ())?;
+    assert!(plays(&mut song));
     Ok(())
 }
 
@@ -312,6 +391,25 @@ fn song_end_silences_for_good() -> Result<(), BootError> {
     Ok(())
 }
 
+// The frames before the end are the song; those after are silence, so a
+// front-end can cut there without guessing from the samples.
+#[test]
+fn render_reports_how_much_the_song_played() -> Result<(), BootError> {
+    let program = start_tone(send(stand_in_score(), message::START_OUTPUT)).wait_for_line(200);
+    let score = send(program, message::SONG_END).branch_to_self();
+    let mut song = boot_plain(&score)?;
+
+    let mut frames = vec![StereoFrame::default(); 2 * 312 * 227 / 80];
+    let rendered = song.render(&mut frames);
+    assert_eq!(rendered.status, Status::Ended(EndReason::SongEnd));
+    assert!(rendered.played > 0 && rendered.played < frames.len());
+    assert!(has_sound(&frames[..rendered.played]));
+    assert!(!has_sound(&frames[rendered.played..]));
+    assert_eq!(song.render(&mut frames).played, 0);
+    Ok(())
+}
+
+// Before output starts, a failure is a boot error; after, it ends the song.
 #[test]
 fn failures_end_the_song() -> Result<(), BootError> {
     for (failure, reason) in [
@@ -319,9 +417,14 @@ fn failures_end_the_song() -> Result<(), BootError> {
         (message::CRASHED, EndReason::Crashed),
         (message::PLAYER_FAILED, EndReason::PlayerFailed),
     ] {
-        let score = send(stand_in_score(), failure).branch_to_self();
-        let mut song = boot_plain(&score)?;
-        let (_, status) = render(&mut song, 100);
+        let early = send(stand_in_score(), failure).branch_to_self();
+        assert_eq!(
+            boot_plain(&early).err(),
+            Some(BootError::NotStarted(reason))
+        );
+        let playing = start_tone(send(stand_in_score(), message::START_OUTPUT)).wait_for_line(200);
+        let mut song = boot_plain(&send(playing, failure).branch_to_self())?;
+        let (_, status) = render(&mut song, 2 * 312 * 227 / 80);
         assert_eq!(status, Status::Ended(reason));
     }
     Ok(())
@@ -345,9 +448,7 @@ fn reported_subsongs_are_repaired() -> Result<(), BootError> {
         .move_long_to_absolute(0, mailbox::ARGUMENT_2)
         .move_long_to_absolute(3, mailbox::ARGUMENT_3);
     let score = then_play(send(program, message::SUBSONG_INFO));
-    let mut song = boot_plain(&score)?;
-    assert_eq!(song.subsongs(), None);
-    render(&mut song, 100);
+    let song = boot_plain(&score)?;
     assert_eq!(
         song.subsongs(),
         Some(SubsongRange {
@@ -449,7 +550,11 @@ fn empty_module_is_rejected() {
 // UADE keeps 4 KiB between score's end and the user stack top ($8500).
 #[test]
 fn score_leaves_room_for_the_user_stack() {
-    let boot_score = |length: usize| boot_files(&vec![0; length], &small_player(), None, "").err();
+    let boot_score = |length: usize| {
+        let mut score = then_play(stand_in_score()).bytes();
+        score.resize(length, 0);
+        boot_files(&score, &small_player(), None, "").err()
+    };
     assert_eq!(boot_score(0x6500), None);
     assert!(matches!(
         boot_score(0x6501),
@@ -517,6 +622,10 @@ fn boot_errors_explain_themselves() {
     assert_eq!(
         BootError::DoesNotFit { needed: 9 << 20 }.to_string(),
         "player and module need 9437184 bytes; chip RAM has 8388608"
+    );
+    assert_eq!(
+        BootError::NotStarted(EndReason::PlayerRejectedModule).to_string(),
+        "the player does not recognise the module"
     );
 }
 
@@ -613,22 +722,13 @@ proptest! {
     }
 }
 
-/// A file from the UADE checkout named by `UADE_DIR`.
-fn uade_file(path: &str) -> std::io::Result<Vec<u8>> {
-    let root = std::env::var_os("UADE_DIR")
-        .ok_or_else(|| std::io::Error::other("set UADE_DIR to a UADE checkout"))?;
-    std::fs::read(std::path::Path::new(&root).join(path))
-}
-
 // The real score boots the AHX player (UADE's own smoke test). AHX spends
 // about 17 emulated seconds building its filter tables before it starts
-// output (UADE hides this by running faster than real time); once started,
-// it reports its subsongs and is audible within two seconds.
+// output, which boot runs through as UADE does; the song then reports its
+// subsongs and is audible within two seconds.
 #[test]
-#[ignore = "needs a UADE checkout: set UADE_DIR"]
 fn real_score_plays_ahx_song() -> Result<(), Box<dyn std::error::Error>> {
     const FRAMES_PER_SECOND: usize = 44_336;
-    const START_LIMIT_SECONDS: usize = 30;
     let score = uade_file("amigasrc/score/score")?;
     let player = uade_file("players/AbyssHighestExperience")?;
     let module = uade_file("songs/AHX.Cruisin")?;
@@ -643,15 +743,7 @@ fn real_score_plays_ahx_song() -> Result<(), Box<dyn std::error::Error>> {
         (),
     )?;
 
-    let mut status = Status::Starting;
-    for _ in 0..START_LIMIT_SECONDS {
-        (_, status) = render(&mut song, FRAMES_PER_SECOND);
-        if status != Status::Starting {
-            break;
-        }
-    }
-    assert_eq!(status, Status::Playing, "info: {:?}", song.info());
-
+    assert_eq!(song.status(), Status::Playing, "info: {:?}", song.info());
     let (frames, status) = render(&mut song, 2 * FRAMES_PER_SECOND);
     assert_eq!(status, Status::Playing);
     assert!(has_sound(&frames));

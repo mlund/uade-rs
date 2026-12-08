@@ -1,0 +1,266 @@
+//! Which eagleplayer plays a file, decided as UADE's frontends decide it
+//! (`uade_analyze_eagleplayer`): by content first, then by the file name's
+//! prefix (`AHX.tune`) and suffix (`tune.ahx`), looked up among the
+//! prefixes in eagleplayer.conf without regard to case.
+
+mod magic;
+
+use crate::SongOptions;
+use magic::Magic;
+
+/// UADE ignores name parts this long or longer.
+const LONGEST_PREFIX: usize = 15;
+
+/// One line of eagleplayer.conf: a player and how to run it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Player {
+    name: String,
+    prefixes: Vec<String>,
+    settings: Vec<PlayerSetting>,
+}
+
+/// A per-player setting from eagleplayer.conf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PlayerSetting {
+    /// `ignore_player_check`: run even if the player rejects the module.
+    IgnorePlayerCheck,
+    /// `broken_song_end` (or `no_ep_end_detect`): the player's song-end
+    /// report is wrong.
+    BrokenSongEnd,
+    /// `always_ends`: the song ends by itself; no timeout needed.
+    AlwaysEnds,
+    /// `never_ends`: the song loops forever.
+    NeverEnds,
+    /// `detect_format_by_content`: never chosen by file name.
+    ContentDetectionOnly,
+    /// `speed_hack`: UADE runs this player's code at one cycle per
+    /// instruction; not emulated here.
+    SpeedHack,
+    /// `ntsc`: plays at NTSC rate; not emulated here.
+    Ntsc,
+    /// `epopt=...`: an option the player asks for itself.
+    PlayerOption(String),
+    /// Anything else (filter, panning, ...), not used here.
+    Other(String),
+}
+
+impl PlayerSetting {
+    fn parse(word: &str) -> Self {
+        if let Some(option) = strip_prefix_ignoring_case(word, "epopt=") {
+            return Self::PlayerOption(option.to_owned());
+        }
+        match word.to_ascii_lowercase().as_str() {
+            "ignore_player_check" => Self::IgnorePlayerCheck,
+            "broken_song_end" | "no_ep_end_detect" => Self::BrokenSongEnd,
+            "always_ends" => Self::AlwaysEnds,
+            "never_ends" => Self::NeverEnds,
+            "detect_format_by_content" => Self::ContentDetectionOnly,
+            "speed_hack" => Self::SpeedHack,
+            "ntsc" => Self::Ntsc,
+            _ => Self::Other(word.to_owned()),
+        }
+    }
+}
+
+impl Player {
+    /// The player's file name in UADE's `players/` directory.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// File name prefixes (and suffixes) the player claims.
+    #[must_use]
+    pub fn prefixes(&self) -> &[String] {
+        &self.prefixes
+    }
+
+    /// Settings from eagleplayer.conf.
+    #[must_use]
+    pub fn settings(&self) -> &[PlayerSetting] {
+        &self.settings
+    }
+
+    fn has(&self, setting: &PlayerSetting) -> bool {
+        self.settings.contains(setting)
+    }
+
+    /// Options to boot a song with this player: its eagleplayer.conf
+    /// settings applied to the defaults.
+    #[must_use]
+    pub fn song_options(&self) -> SongOptions {
+        SongOptions {
+            ignore_player_check: self.has(&PlayerSetting::IgnorePlayerCheck),
+            ignore_player_song_end: self.has(&PlayerSetting::BrokenSongEnd),
+            // Last first: UADE prepends each conf word to its list.
+            player_options: self
+                .settings
+                .iter()
+                .rev()
+                .filter_map(|setting| match setting {
+                    PlayerSetting::PlayerOption(option) => Some(option.clone()),
+                    _ => None,
+                })
+                .collect(),
+            ..SongOptions::default()
+        }
+    }
+}
+
+/// How a player was chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetectedBy {
+    /// The file's bytes.
+    Content,
+    /// The file name's prefix or suffix.
+    FileName,
+}
+
+/// The player for a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Detection<'a> {
+    /// The player to boot.
+    pub player: &'a Player,
+    /// What decided it.
+    pub by: DetectedBy,
+}
+
+/// Why no player was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotDetected {
+    /// The file is packed (XPK SQSH); unpack it first.
+    Packed,
+    /// The file is not music (e.g. a WAV file).
+    NotMusic,
+    /// Neither content nor name matches a player.
+    Unknown,
+}
+
+impl std::fmt::Display for NotDetected {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Packed => "the file is packed (XPK SQSH); unpack it first",
+            Self::NotMusic => "the file is not music",
+            Self::Unknown => "no player recognises the file",
+        })
+    }
+}
+
+impl std::error::Error for NotDetected {}
+
+fn strip_prefix_ignoring_case<'a>(word: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = word.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| word.get(prefix.len()..))
+        .flatten()
+}
+
+/// The players eagleplayer.conf lists.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlayerCatalog {
+    players: Vec<Player>,
+}
+
+impl PlayerCatalog {
+    /// Read eagleplayer.conf: one player per line, its name then
+    /// whitespace-separated settings; `prefixes=a,b` lists its prefixes,
+    /// `comment:` ends the line and `#` starts a comment line. Unknown
+    /// settings are kept as [`PlayerSetting::Other`], as UADE only warns.
+    #[must_use]
+    pub fn parse(conf: &str) -> Self {
+        let players = conf
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                let name = words.next()?.to_owned();
+                let mut prefixes = Vec::new();
+                let mut settings = Vec::new();
+                for word in words {
+                    if let Some(listed) = strip_prefix_ignoring_case(word, "prefixes=") {
+                        let listed = listed.split(',').filter(|prefix| !prefix.is_empty());
+                        prefixes.extend(listed.map(str::to_owned));
+                    } else if strip_prefix_ignoring_case(word, "comment").is_some() {
+                        // UADE compares the first seven characters only.
+                        break;
+                    } else {
+                        settings.push(PlayerSetting::parse(word));
+                    }
+                }
+                Some(Player {
+                    name,
+                    prefixes,
+                    settings,
+                })
+            })
+            .collect();
+        Self { players }
+    }
+
+    /// Every player, in file order.
+    #[must_use]
+    pub fn players(&self) -> &[Player] {
+        &self.players
+    }
+
+    /// The player called `name` (its eagleplayer.conf name, any case).
+    #[must_use]
+    pub fn player(&self, name: &str) -> Option<&Player> {
+        self.players
+            .iter()
+            .find(|player| player.name.eq_ignore_ascii_case(name))
+    }
+
+    /// The first player claiming `prefix`, any case.
+    fn claiming(&self, prefix: &str) -> Option<&Player> {
+        if prefix.len() > LONGEST_PREFIX {
+            return None;
+        }
+        self.players.iter().find(|player| {
+            player
+                .prefixes
+                .iter()
+                .any(|claimed| claimed.eq_ignore_ascii_case(prefix))
+        })
+    }
+
+    /// The player for `module`, whose file is `file_name` (a path, with
+    /// `/` or `\\` separators, or just a name). Content decides first; a format the content shows but no
+    /// player claims falls back to the name, as in UADE.
+    ///
+    /// # Errors
+    ///
+    /// [`NotDetected`] says why there is no player.
+    pub fn detect(&self, module: &[u8], file_name: &str) -> Result<Detection<'_>, NotDetected> {
+        if module.is_empty() {
+            return Err(NotDetected::Unknown);
+        }
+        match magic::identify(module) {
+            Some(Magic::Rejected) => return Err(NotDetected::NotMusic),
+            Some(Magic::Packed) => return Err(NotDetected::Packed),
+            Some(Magic::Format(tag)) => {
+                if let Some(player) = self.claiming(tag) {
+                    return Ok(Detection {
+                        player,
+                        by: DetectedBy::Content,
+                    });
+                }
+            }
+            None => {}
+        }
+        let base_name = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
+        let (prefix, _) = base_name.split_once('.').ok_or(NotDetected::Unknown)?;
+        let (_, suffix) = base_name.rsplit_once('.').ok_or(NotDetected::Unknown)?;
+        let player = self
+            .claiming(prefix)
+            .or_else(|| self.claiming(suffix))
+            .filter(|player| !player.has(&PlayerSetting::ContentDetectionOnly))
+            .ok_or(NotDetected::Unknown)?;
+        Ok(Detection {
+            player,
+            by: DetectedBy::FileName,
+        })
+    }
+}

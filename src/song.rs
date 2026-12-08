@@ -7,9 +7,13 @@
 //! and executes `TRAP #5`, and the host answers in memory before score's
 //! handler returns.
 
+mod companion;
 mod hunk;
 
+pub use companion::CompanionPath;
+
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use crate::board::GuestMemory;
 use crate::{Host, Machine, StereoFrame};
@@ -94,10 +98,35 @@ pub struct SongFiles<'a> {
 }
 
 /// How to play the song.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SongOptions {
     /// Subsong to start; `None` for the player's default.
     pub subsong: Option<u32>,
+    /// Emulated time a player may take to start output before the song is
+    /// given up ([`EndReason::NeverStarted`]). Some players set up for many
+    /// seconds (AHX: about 17).
+    pub start_limit: Duration,
+    /// Run the player even if its check rejects the module
+    /// (eagleplayer.conf `ignore_player_check`).
+    pub ignore_player_check: bool,
+    /// Ignore the player's own song-end report, for players that report it
+    /// wrongly (eagleplayer.conf `broken_song_end`).
+    pub ignore_player_song_end: bool,
+    /// Options the player asks for by name (eagleplayer.conf `epopt=`,
+    /// e.g. `type:st24`).
+    pub player_options: Vec<String>,
+}
+
+impl Default for SongOptions {
+    fn default() -> Self {
+        Self {
+            subsong: None,
+            start_limit: Duration::from_secs(60),
+            ignore_player_check: false,
+            ignore_player_song_end: false,
+            player_options: Vec::new(),
+        }
+    }
 }
 
 /// Why [`Song::boot`] refused.
@@ -119,6 +148,9 @@ pub enum BootError {
         /// Bytes of score.
         length: usize,
     },
+    /// The song ended before the player started output: it rejected the
+    /// module, failed or never started.
+    NotStarted(EndReason),
     /// Player and module need more than chip RAM.
     DoesNotFit {
         /// Bytes of chip RAM they need.
@@ -139,6 +171,7 @@ impl std::fmt::Display for BootError {
             Self::ScoreTooLarge { length } => {
                 write!(formatter, "score is too large ({length} bytes)")
             }
+            Self::NotStarted(reason) => write!(formatter, "{reason}"),
             Self::DoesNotFit { needed } => write!(
                 formatter,
                 "player and module need {needed} bytes; chip RAM has {}",
@@ -154,8 +187,6 @@ impl std::error::Error for BootError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Status {
-    /// Score and the player are setting up; output is silent.
-    Starting,
     /// The player is producing the song.
     Playing,
     /// Nothing more will play; output is silent.
@@ -174,6 +205,31 @@ pub enum EndReason {
     Crashed,
     /// The player could not be relocated, initialised or started.
     PlayerFailed,
+    /// The player did not start output within
+    /// [`SongOptions::start_limit`].
+    NeverStarted,
+}
+
+impl std::fmt::Display for EndReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::SongEnd => "the song ended",
+            Self::PlayerRejectedModule => "the player does not recognise the module",
+            Self::Crashed => "the player crashed",
+            Self::PlayerFailed => "the player failed to start",
+            Self::NeverStarted => "the player never started output",
+        })
+    }
+}
+
+/// What one [`Song::render`] call produced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Rendered {
+    /// Leading frames the song played; the rest are silence after its end.
+    pub played: usize,
+    /// Where the song stands afterwards.
+    pub status: Status,
 }
 
 /// The subsongs a player reported.
@@ -198,26 +254,25 @@ pub struct SongInfo {
     pub format_name: Option<String>,
 }
 
-/// Files a player asks for besides its module, by Amiga path (e.g.
-/// `ENV:EaglePlayer/ahx.waves`, or a sample file next to the module).
-/// Resolving the path is up to the implementation; it is the host's view
-/// of the filesystem.
+/// Files a player asks for besides its module (e.g. `ENV:EaglePlayer/ahx`
+/// waveforms, or a sample file next to the module). The song resolves the
+/// Amiga path; the implementation only fetches the bytes.
 pub trait CompanionFiles {
     /// The file's contents, or `None` if there is no such file.
-    fn load(&mut self, amiga_path: &str) -> Option<Vec<u8>>;
+    fn load(&mut self, path: CompanionPath<'_>) -> Option<Vec<u8>>;
 }
 
 /// No companion files.
 impl CompanionFiles for () {
-    fn load(&mut self, _amiga_path: &str) -> Option<Vec<u8>> {
+    fn load(&mut self, _path: CompanionPath<'_>) -> Option<Vec<u8>> {
         None
     }
 }
 
-/// Companion files in memory, by exact Amiga path.
+/// Companion files in memory, by Amiga path as [`CompanionPath`] spells it.
 impl CompanionFiles for BTreeMap<String, Vec<u8>> {
-    fn load(&mut self, amiga_path: &str) -> Option<Vec<u8>> {
-        self.get(amiga_path).cloned()
+    fn load(&mut self, path: CompanionPath<'_>) -> Option<Vec<u8>> {
+        self.get(&path.to_string()).cloned()
     }
 }
 
@@ -237,7 +292,11 @@ pub struct Song {
 
 impl Song {
     /// Load score, the player and the module as UADE lays them out, and
-    /// start score.
+    /// run score until the player starts output or the song ends.
+    ///
+    /// Set-up is emulated as fast as the host allows and never heard (UADE
+    /// does the same), so this can take a while: about a second for AHX's
+    /// 17 emulated seconds in a release build.
     ///
     /// # Errors
     ///
@@ -254,38 +313,55 @@ impl Song {
             return Err(BootError::DoesNotFit { needed: layout.end });
         }
         machine.start(address::SCORE);
-        Ok(Self {
-            machine,
-            score: ScoreLink::new(Box::new(companions)),
-        })
+        let mut score = ScoreLink::new(Box::new(companions), &options.player_options);
+        // Whole frames, rounded up; `as` saturates a huge limit.
+        let start_limit =
+            (options.start_limit.as_secs_f64() * Machine::FRAMES_PER_SECOND).ceil() as u64;
+        for _ in 0..start_limit {
+            if score.phase != Phase::Starting {
+                break;
+            }
+            machine.render_frame(&mut score);
+        }
+        match score.phase {
+            Phase::Playing => Ok(Self { machine, score }),
+            Phase::Ended(reason) => Err(BootError::NotStarted(reason)),
+            Phase::Starting => Err(BootError::NotStarted(EndReason::NeverStarted)),
+        }
     }
 
-    /// Fill `frames` with the next stretch of the song and report where it
-    /// stands. Frames before the player starts and after the end are
-    /// silent.
-    pub fn render(&mut self, frames: &mut [StereoFrame]) -> Status {
-        for frame in frames {
-            // An ended song stops emulating; a frame is heard only if the
-            // song was playing when it finished.
-            *frame = match self.score.status {
-                Status::Ended(_) => StereoFrame::default(),
-                Status::Starting | Status::Playing => {
-                    let rendered = self.machine.render_frame(&mut self.score);
-                    if self.score.status == Status::Playing {
-                        rendered
-                    } else {
-                        StereoFrame::default()
-                    }
-                }
-            };
+    /// Fill `frames` with the next stretch of the song and report how much
+    /// of it the song played. Frames after the end are silent.
+    pub fn render(&mut self, frames: &mut [StereoFrame]) -> Rendered {
+        let mut played = 0;
+        for frame in frames.iter_mut() {
+            if self.score.phase != Phase::Playing {
+                break;
+            }
+            // A frame is heard only if the song was still playing when it
+            // finished.
+            *frame = self.machine.render_frame(&mut self.score);
+            if self.score.phase == Phase::Playing {
+                played += 1;
+            }
         }
-        self.score.status
+        if let Some(after_end) = frames.get_mut(played..) {
+            after_end.fill(StereoFrame::default());
+        }
+        Rendered {
+            played,
+            status: self.status(),
+        }
     }
 
     /// Where the song is, as the last [`render`](Self::render) left it.
     #[must_use]
     pub fn status(&self) -> Status {
-        self.score.status
+        match self.score.phase {
+            Phase::Ended(reason) => Status::Ended(reason),
+            // Boot returns only once output has started.
+            Phase::Starting | Phase::Playing => Status::Playing,
+        }
     }
 
     /// The subsongs, once the player has reported them.
@@ -364,12 +440,18 @@ impl Layout {
             (address::RELOCATED_PLAYER, self.relocated_player),
             (address::USER_STACK_POINTER, address::USER_STACK),
             (address::SUPERVISOR_STACK_POINTER, address::SUPERVISOR_STACK),
-            (address::IGNORE_PLAYER_CHECK, 0),
+            (
+                address::IGNORE_PLAYER_CHECK,
+                u32::from(options.ignore_player_check),
+            ),
             (address::SET_SUBSONG, set_subsong),
             (address::SUBSONG, subsong),
             (address::NTSC, 0),
             (address::NAME_POINTER, address::NAME),
-            (address::SONG_END_ALLOWED, 1),
+            (
+                address::SONG_END_ALLOWED,
+                u32::from(!options.ignore_player_song_end),
+            ),
             (address::HOST_MESSAGE, 0),
         ];
         files_loaded
@@ -422,9 +504,11 @@ impl ScoreMessage {
     }
 }
 
-/// The only attribute players ask the host for; with no options set, its
-/// value is empty.
+/// The only attribute players ask the host for: their options.
 const EAGLE_OPTIONS: &str = "eagleoptions";
+
+/// UADE's buffer for player options, terminators included.
+const PLAYER_OPTIONS_CAPACITY: usize = 256;
 
 /// GET_INFO's reply for an attribute the host does not know.
 const UNKNOWN_ATTRIBUTE: u32 = u32::MAX;
@@ -432,9 +516,19 @@ const UNKNOWN_ATTRIBUTE: u32 = u32::MAX;
 /// FILESIZE's flag for a file that exists.
 const FILE_EXISTS: u32 = u32::MAX;
 
+/// How far score has got; `Ended` is final.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Starting,
+    Playing,
+    Ended(EndReason),
+}
+
 /// The host's side of the mailbox.
 struct ScoreLink {
-    status: Status,
+    phase: Phase,
+    /// The player's options as GET_INFO returns them: each zero-terminated.
+    player_options: Vec<u8>,
     subsongs: Option<SubsongRange>,
     info: SongInfo,
     companions: Box<dyn CompanionFiles + Send>,
@@ -446,9 +540,18 @@ struct ScoreLink {
 }
 
 impl ScoreLink {
-    fn new(companions: Box<dyn CompanionFiles + Send>) -> Self {
+    fn new(companions: Box<dyn CompanionFiles + Send>, player_options: &[String]) -> Self {
+        // UADE keeps as many options as fit its buffer, skipping the rest.
+        let mut encoded = Vec::new();
+        for option in player_options {
+            if encoded.len() + option.len() < PLAYER_OPTIONS_CAPACITY {
+                encoded.extend_from_slice(option.as_bytes());
+                encoded.push(0);
+            }
+        }
         Self {
-            status: Status::Starting,
+            phase: Phase::Starting,
+            player_options: encoded,
             subsongs: None,
             info: SongInfo::default(),
             companions,
@@ -458,8 +561,8 @@ impl ScoreLink {
     }
 
     fn end(&mut self, reason: EndReason) {
-        if !matches!(self.status, Status::Ended(_)) {
-            self.status = Status::Ended(reason);
+        if !matches!(self.phase, Phase::Ended(_)) {
+            self.phase = Phase::Ended(reason);
         }
     }
 
@@ -470,7 +573,7 @@ impl ScoreLink {
         let companions = &mut self.companions;
         self.loaded
             .entry(name)
-            .or_insert_with_key(|name| companions.load(name))
+            .or_insert_with_key(|name| companions.load(CompanionPath::parse(name)?))
             .as_deref()
     }
 
@@ -480,8 +583,8 @@ impl ScoreLink {
         };
         match message {
             ScoreMessage::StartOutput => {
-                if self.status == Status::Starting {
-                    self.status = Status::Playing;
+                if self.phase == Phase::Starting {
+                    self.phase = Phase::Playing;
                 }
             }
             ScoreMessage::SongEnd => self.end(EndReason::SongEnd),
@@ -539,11 +642,17 @@ impl ScoreLink {
                             .is_some()
                 });
                 if let Some(attribute) = attribute.filter(|_| reply_fits) {
-                    let reply_length = if attribute.eq_ignore_ascii_case(EAGLE_OPTIONS) {
-                        0
-                    } else {
-                        UNKNOWN_ATTRIBUTE
-                    };
+                    let destination = memory.long(address::MESSAGE_ARGUMENT_2);
+                    let options = &self.player_options;
+                    let reply_length = attribute
+                        .eq_ignore_ascii_case(EAGLE_OPTIONS)
+                        .then_some(options)
+                        .filter(|options| {
+                            usize::try_from(room).is_ok_and(|room| options.len() <= room)
+                                && memory.copy_in(destination, options)
+                        })
+                        .and_then(|options| u32::try_from(options.len()).ok())
+                        .unwrap_or(UNKNOWN_ATTRIBUTE);
                     memory.set_long(address::MESSAGE_ARGUMENT_3, reply_length);
                 }
             }
