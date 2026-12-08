@@ -32,18 +32,33 @@ pub(crate) mod register {
     use super::Channel;
 
     pub(crate) const DMA_CONTROL: u32 = 0xDF_F096;
+    pub(crate) const DMA_CONTROL_READ: u32 = 0xDF_F002;
+    /// Beam position, high word: bit 0 is the line counter's bit 8.
+    pub(crate) const BEAM_POSITION_HIGH: u32 = 0xDF_F004;
     /// Beam position: line counter (low 8 bits) in the high byte,
     /// horizontal position in the low byte.
     pub(crate) const BEAM_POSITION: u32 = 0xDF_F006;
     pub(crate) const INTERRUPT_ENABLE: u32 = 0xDF_F09A;
+    pub(crate) const INTERRUPT_ENABLE_READ: u32 = 0xDF_F01C;
     pub(crate) const INTERRUPT_REQUEST: u32 = 0xDF_F09C;
+    pub(crate) const INTERRUPT_REQUEST_READ: u32 = 0xDF_F01E;
+    pub(crate) const AUDIO_CONTROL: u32 = 0xDF_F09E;
+    pub(crate) const AUDIO_CONTROL_READ: u32 = 0xDF_F010;
 
     /// Write bit 15 to set the other 1 bits; leave it clear to clear them.
     pub(crate) const SET: u16 = 0x8000;
     /// DMA control: master enable for all DMA.
     pub(crate) const DMA_MASTER_ENABLE: u16 = 1 << 9;
+    /// DMA control: the blitter may take CPU bus cycles (writable).
+    pub(crate) const BLITTER_PRIORITY: u16 = 1 << 10;
+    /// DMA control: blitter busy, a status bit no write can set.
+    pub(crate) const BLITTER_BUSY: u16 = 1 << 14;
     /// Interrupt enable: master enable for all interrupts.
     pub(crate) const INTERRUPT_MASTER_ENABLE: u16 = 1 << 14;
+    /// Audio control: channel 0 modulates channel 1's volume.
+    pub(crate) const MODULATE_VOLUME_0_TO_1: u16 = 1 << 0;
+    /// Audio control: channel 0 modulates channel 1's period.
+    pub(crate) const MODULATE_PERIOD_0_TO_1: u16 = 1 << 4;
 
     /// The first of a channel's registers: where its sample starts.
     pub(crate) fn audio_location(channel: Channel) -> u32 {
@@ -128,6 +143,32 @@ impl Program {
             .word(0x66F6)
     }
 
+    /// Park the CPU unless the word at `address` equals `value`:
+    /// `cmpi.w #value,address.l / bne.s *`
+    pub(crate) fn park_unless_word_equals(self, value: u16, address: u32) -> Self {
+        self.word(0x0C79)
+            .word(value)
+            .long(address)
+            .park_if_not_zero()
+    }
+
+    /// Loop until the word at `address` equals `value`:
+    /// `.wait: cmpi.w #value,address.l / bne.s .wait`
+    pub(crate) fn wait_until_word_equals(self, value: u16, address: u32) -> Self {
+        self.word(0x0C79).word(value).long(address).word(0x66F6)
+    }
+
+    /// Spend CPU time: `iterations` passes through a `trap #0` (whose
+    /// handler must return) and a decrement.
+    /// `move.l #iterations,d0 / .loop: trap #0 / subq.l #1,d0 / bne.s .loop`
+    pub(crate) fn count_down_through_trap(self, iterations: u32) -> Self {
+        self.word(0x203C)
+            .long(iterations)
+            .word(0x4E40)
+            .word(0x5380)
+            .word(0x66FA)
+    }
+
     /// `bne.s *`: park the CPU if the last result was non-zero.
     pub(crate) fn park_if_not_zero(self) -> Self {
         self.word(0x66FE)
@@ -169,19 +210,28 @@ impl Program {
 pub(crate) const PROGRAM_ADDRESS: u32 = 0x1000;
 pub(crate) const SAMPLE_ADDRESS: u32 = 0x2000;
 
+/// Length of every test sample: one 8-byte loop.
+pub(crate) const SAMPLE_LENGTH: usize = 8;
+
 /// One square-wave cycle: four bytes high, four low (signed 8-bit).
-pub(crate) const SQUARE_WAVE: [u8; 8] = [0x40, 0x40, 0x40, 0x40, 0xC0, 0xC0, 0xC0, 0xC0];
+pub(crate) const SQUARE_WAVE: [u8; SAMPLE_LENGTH] =
+    [0x40, 0x40, 0x40, 0x40, 0xC0, 0xC0, 0xC0, 0xC0];
+
+/// A positive pulse: four bytes high, four at zero. Unlike the square wave
+/// it changes if inverted.
+pub(crate) const POSITIVE_PULSE: [u8; SAMPLE_LENGTH] = [0x40, 0x40, 0x40, 0x40, 0, 0, 0, 0];
 
 /// Colour clocks each sample byte is held for.
-pub(crate) const SQUARE_WAVE_PERIOD: u16 = 200;
+pub(crate) const SAMPLE_PERIOD: u16 = 200;
 
-/// Register writes that start `channel` looping `SQUARE_WAVE` by DMA.
-pub(crate) fn start_square_wave(program: Program, channel: Channel, volume: u16) -> Program {
-    let length_in_words = (SQUARE_WAVE.len() / 2) as u16;
+/// Register writes that start `channel` looping the sample at
+/// `SAMPLE_ADDRESS` by DMA.
+pub(crate) fn start_looping_sample(program: Program, channel: Channel, volume: u16) -> Program {
+    let length_in_words = (SAMPLE_LENGTH / 2) as u16;
     program
         .move_long_to_absolute(SAMPLE_ADDRESS, register::audio_location(channel))
         .move_word_to_absolute(length_in_words, register::audio_length(channel))
-        .move_word_to_absolute(SQUARE_WAVE_PERIOD, register::audio_period(channel))
+        .move_word_to_absolute(SAMPLE_PERIOD, register::audio_period(channel))
         .move_word_to_absolute(volume, register::audio_volume(channel))
         .move_word_to_absolute(
             register::SET | register::DMA_MASTER_ENABLE | channel.dma_bit(),

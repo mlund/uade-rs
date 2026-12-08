@@ -283,9 +283,9 @@ impl Board {
         match register {
             CustomRegister::DmaControl => {
                 dma_control.apply_set_clear(value);
-                // A channel switched off and on again before the chipset
-                // next advances must still restart, so Paula sees each
-                // change as it lands.
+                // The Paula crate asks boards to sync DMA enables when the
+                // write lands, so a retained DMA transfer sees the
+                // channel's current mode.
                 paula.sync_audio_dma_control(dma_control.bits());
             }
             CustomRegister::InterruptEnable => paula.write_intena(value),
