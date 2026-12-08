@@ -224,7 +224,20 @@ const QUIET: u16 = 32;
 // per interrupt would toggle back and every loop would stay loud.
 #[test]
 fn each_audio_interrupt_runs_handler_once() -> Result<(), LoadError> {
-    let handler = Program::new()
+    // Handlers of different lengths end at different points within a CPU
+    // slice; a stale interrupt level shows up only at some of them.
+    for padding in 0..12 {
+        handler_runs_once_per_interrupt(padding)?;
+    }
+    Ok(())
+}
+
+fn handler_runs_once_per_interrupt(padding: usize) -> Result<(), LoadError> {
+    let mut handler = Program::new();
+    for _ in 0..padding {
+        handler = handler.no_operation();
+    }
+    let handler = handler
         .exclusive_or_word_at_absolute(LOUD ^ QUIET, VOLUME_ADDRESS)
         .copy_word(VOLUME_ADDRESS, register::audio_volume(Channel::Zero))
         .move_word_to_absolute(Channel::Zero.interrupt_bit(), register::INTERRUPT_REQUEST)
@@ -252,10 +265,10 @@ fn each_audio_interrupt_runs_handler_once() -> Result<(), LoadError> {
     let frames = render_after_settling(&mut machine, 400);
     let left: Vec<i16> = frames.iter().map(|frame| frame.left).collect();
     let peaks = positive_peaks(&left);
-    assert!(peaks.len() >= 15, "{peaks:?}");
+    assert!(peaks.len() >= 15, "padding {padding}: {peaks:?}");
     assert!(
         peaks.windows(2).all(|pair| pair[0] != pair[1]),
-        "volume must alternate loop by loop: {peaks:?}"
+        "padding {padding}: volume must alternate loop by loop: {peaks:?}"
     );
     Ok(())
 }
@@ -343,5 +356,38 @@ fn audio_dma_ignores_location_bits_beyond_chip_ram() -> Result<(), LoadError> {
     let mut machine = running_with_square_wave(&program)?;
     let frames = render_after_settling(&mut machine, 100);
     assert_eq!(left_extremes(&frames), Some((8192, -8192)));
+    Ok(())
+}
+
+const ADDRESS_ERROR_VECTOR: u32 = 0x0C;
+
+// Invariant: guest code cannot stall the host. Here every exception faults
+// again (odd handler address, stack in unmapped space), which halts a real
+// 68020; `render` must still return promptly.
+#[test]
+#[ignore = "m68k 0.18.4 charges ~0 cycles for chained address errors, so render stalls; needs an upstream fix"]
+fn faulting_guest_cannot_stall_render() -> Result<(), LoadError> {
+    let program = Program::new()
+        .load_stack_pointer(0xFFFF_FFEA)
+        .jump(PROGRAM_ADDRESS + 1);
+    let mut machine = started_machine(
+        PROGRAM_ADDRESS,
+        &[
+            (PROGRAM_ADDRESS, &program.bytes()),
+            (
+                ADDRESS_ERROR_VECTOR,
+                &(PROGRAM_ADDRESS + 0x179).to_be_bytes(),
+            ),
+        ],
+    )?;
+
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut frames = vec![StereoFrame::default(); 100];
+        machine.render(&mut frames);
+        let _ = done.send(());
+    });
+    let outcome = finished.recv_timeout(std::time::Duration::from_secs(5));
+    assert!(outcome.is_ok(), "render did not return");
     Ok(())
 }

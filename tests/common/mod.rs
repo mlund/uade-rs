@@ -137,6 +137,21 @@ impl Program {
         self.word(0x66FE)
     }
 
+    /// `nop`
+    pub fn no_operation(self) -> Self {
+        self.word(0x4E71)
+    }
+
+    /// `lea address.l,a7`: move the stack.
+    pub fn load_stack_pointer(self, address: u32) -> Self {
+        self.word(0x4FF9).long(address)
+    }
+
+    /// `jmp address.l`
+    pub fn jump(self, address: u32) -> Self {
+        self.word(0x4EF9).long(address)
+    }
+
     /// `bra.s *`: park the CPU.
     pub fn branch_to_self(self) -> Self {
         self.word(0x60FE)
