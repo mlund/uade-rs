@@ -88,9 +88,10 @@ struct Patterns {
     counts: [u32; 32],
     /// The largest argument per slot, for slots 0-$D and $F.
     arguments: [u8; 32],
-    /// Periods outside the Amiga's range, wild or not.
+    /// Periods outside the Amiga's range that PC trackers write.
     odd_periods: u32,
-    /// No period so wild that only another tracker would write it.
+    /// No period so wild that only another tracker would write it; UADE
+    /// then ignores `odd_periods`.
     tracker_periods: bool,
 }
 
@@ -109,7 +110,6 @@ impl Patterns {
             // As UADE: the first row is not checked.
             if index > 0 && period > 0 {
                 if !(57..=1712).contains(&period) {
-                    patterns.odd_periods += 1;
                     patterns.tracker_periods = false;
                 } else if !(113..=856).contains(&period) {
                     patterns.odd_periods += 1;
@@ -235,10 +235,8 @@ fn protracker(c: &Content<'_>) -> Option<&'static str> {
     if restart > 0x7F {
         return Some("MOD_COMP");
     }
-    let old_samples = filled.zero > filled.one_word && empty.zero > empty.one_word;
-    if restart == 0 && old_samples && !patterns.used(0x10) && patterns.odd_periods <= 1 {
-        return Some("MOD_COMP");
-    }
+    // UADE also tests old-style samples with no restart here; they end as
+    // MOD_COMP below either way.
     if [5, 6, 7, 9].into_iter().any(|slot| patterns.used(slot)) {
         return Some("MOD_COMP");
     }
@@ -274,29 +272,22 @@ pub(super) fn fifteen_samples(c: &Content<'_>) -> Option<&'static str> {
     if patterns > 63 {
         return None;
     }
-    let (mut silent_empty, mut unlooped_empty) = (0, 0);
-    let (mut loop_past_end, mut loop_past_64k) = (0, 0);
-    let mut soundtracker_names = 0;
+    let mut odd_loops = false;
+    let mut soundtracker_names = false;
     for number in 0..layout.samples {
         let sample = sample(c, number)?;
         if sample.volume > 64 && sample.finetune != 0 {
             return None;
         }
-        if sample.length == 0 {
-            silent_empty += u32::from(sample.volume == 0);
-            unlooped_empty += u32::from(sample.repeat_length == 0);
-        } else if sample.repeat + sample.repeat_length > sample.length {
-            loop_past_end += 1;
-        }
-        if sample.length <= 2 * 9999 && sample.repeat + sample.repeat_length > 0xFFFF {
-            loop_past_64k += 1;
-        }
+        let loop_end = sample.repeat + sample.repeat_length;
+        // As UADE: the 64 KiB check skips samples of 10000 words or more.
+        odd_loops |= (sample.length > 0 && loop_end > sample.length)
+            || (sample.length <= 2 * 9999 && loop_end > 0xFFFF);
         // Names such as "ST-01:".
         let name = 20 + 30 * number;
-        let named = (c.has(name, b"ST") || c.has(name, b"st"))
+        soundtracker_names |= (c.has(name, b"ST") || c.has(name, b"st"))
             && c.byte(name + 2) == Some(b'-')
             && c.byte(name + 5) == Some(b':');
-        soundtracker_names += u32::from(named);
     }
     let effects = Patterns::scan(c, layout.patterns, usize::from(patterns));
     if effects.odd_periods > 1 && effects.tracker_periods {
@@ -325,13 +316,9 @@ pub(super) fn fifteen_samples(c: &Content<'_>) -> Option<&'static str> {
     if effects.used(1) || effects.used(2) {
         return Some("MOD15_UST");
     }
-    // No effects: judge by the samples.
+    // No effects: judge by the samples. UADE's own first test here, for
+    // Master by names, always agrees with this one.
     let restart = c.byte(0x1D7)?;
-    if soundtracker_names > 0 && silent_empty == 0 && unlooped_empty == 0 && restart == 120 {
-        return Some("MOD15_MST");
-    }
-    if loop_past_end == 0 && loop_past_64k == 0 && (soundtracker_names == 0 || restart != 120) {
-        return Some("MOD15_UST");
-    }
-    Some("MOD15_MST")
+    let master = odd_loops || (soundtracker_names && restart == 120);
+    Some(if master { "MOD15_MST" } else { "MOD15_UST" })
 }

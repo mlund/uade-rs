@@ -650,7 +650,8 @@ fn tfmx_st_instruments(c: &Content<'_>) -> bool {
     };
     (first..end)
         .step_by(4)
-        .take_while(|&at| (0..length + 4).contains(&at))
+        // UADE runs 4 bytes past the end; those reads never match here.
+        .take_while(|&at| (0..length).contains(&at))
         .filter_map(|at| usize::try_from(at).ok())
         .any(|at| c.byte(at).is_some_and(|byte| byte > 63))
 }

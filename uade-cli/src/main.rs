@@ -20,7 +20,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use uade_core::{Filter, Machine, Panning, Status, StereoFrame};
 
 use crate::boot::{Request, boot, player_catalog};
-use crate::companions::DiskCompanions;
+use crate::companions::{DiskCompanions, amiga_path};
 use crate::files::UadeFiles;
 
 #[derive(Parser)]
@@ -210,7 +210,7 @@ fn detect(files: &UadeFiles, modules: &[PathBuf]) -> Result<(), String> {
                 let directory = path.parent().map(Path::to_path_buf).unwrap_or_default();
                 let mut companions = DiskCompanions::new(files.clone(), directory);
                 catalog
-                    .detect_with_companions(&module, &path.to_string_lossy(), &mut companions)
+                    .detect_with_companions(&module, &amiga_path(path), &mut companions)
                     .map(|detection| detection.player.name().to_owned())
                     .map_err(|why| why.to_string())
             });

@@ -6,7 +6,7 @@
 //! the `bundled-players` feature (the default) from this repository's copy,
 //! or read from a UADE installation or checkout.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// One of UADE's files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,32 +111,33 @@ fn read_from_directory(root: &Path, file: UadeFile<'_>) -> Option<Vec<u8>> {
             .into_iter()
             .map(|candidate| root.join(candidate))
             .find(|path| path.is_file())?,
-        _ => find_ignoring_case(root, &layout_path(file))?,
+        _ => find_ignoring_case(&root.join(layout_path(file)))?,
     };
     std::fs::read(path).ok()
 }
 
-/// `relative` (`/`-separated) under `base`, each part matched without
-/// regard to case, as Amiga file names are.
-pub(crate) fn find_ignoring_case(base: &Path, relative: &str) -> Option<PathBuf> {
-    relative
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .try_fold(base.to_path_buf(), |directory, part| {
-            let exact = directory.join(part);
+/// `path`, any part missing as spelt matched without regard to case, as
+/// Amiga file names are.
+pub(crate) fn find_ignoring_case(path: &Path) -> Option<PathBuf> {
+    path.components()
+        .try_fold(PathBuf::new(), |found, component| {
+            let exact = found.join(component);
+            let Component::Normal(name) = component else {
+                return Some(exact);
+            };
             if exact.exists() {
                 return Some(exact);
             }
-            std::fs::read_dir(&directory)
+            let directory = if found.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                &found
+            };
+            std::fs::read_dir(directory)
                 .ok()?
                 .flatten()
-                .find(|entry| {
-                    entry
-                        .file_name()
-                        .to_string_lossy()
-                        .eq_ignore_ascii_case(part)
-                })
-                .map(|entry| entry.path())
+                .find(|entry| entry.file_name().eq_ignore_ascii_case(name))
+                .map(|entry| found.join(entry.file_name()))
         })
 }
 
@@ -186,10 +187,12 @@ mod tests {
         std::fs::create_dir_all(root.join("ENV/EaglePlayer"))?;
         std::fs::write(root.join("ENV/EaglePlayer/ahx.waves"), b"waves")?;
         // Needs the directory scan on case-sensitive file systems.
-        let found = find_ignoring_case(&root, "env/eagleplayer/AHX.Waves");
+        let found = find_ignoring_case(&root.join("env/eagleplayer/AHX.Waves"));
         let contents = found.map(std::fs::read).transpose()?;
         assert_eq!(contents, Some(b"waves".to_vec()));
-        assert_eq!(find_ignoring_case(&root, "env/missing"), None);
+        assert_eq!(find_ignoring_case(&root.join("env/missing")), None);
+        // Relative paths start from the working directory (the crate's).
+        assert!(find_ignoring_case(Path::new("SRC/Main.rs")).is_some());
         std::fs::remove_dir_all(root)
     }
 

@@ -11,6 +11,17 @@ use uade_core::{CompanionFiles, CompanionPath};
 
 use crate::files::{UadeFile, UadeFiles, find_ignoring_case};
 
+/// `path` as players see a module's name. They cut the file name after the
+/// last `/` or `:`, so Windows' `\` must become `/`; Windows takes either.
+pub(crate) fn amiga_path(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if std::path::MAIN_SEPARATOR == '\\' {
+        path.replace('\\', "/")
+    } else {
+        path.into_owned()
+    }
+}
+
 /// Companion files on disk (or bundled, for `ENV:` and `S:`).
 pub(crate) struct DiskCompanions {
     files: UadeFiles,
@@ -31,19 +42,11 @@ impl DiskCompanions {
     fn on_disk(&self, path: CompanionPath<'_>) -> Option<PathBuf> {
         match path {
             CompanionPath::Instrument(path) => {
-                find_ignoring_case(&self.module_directory.join("instruments"), path)
+                find_ignoring_case(&self.module_directory.join("instruments").join(path))
             }
             // Score names it from the module's path, absolute or relative
             // to the working directory.
-            CompanionPath::Module(path) => {
-                let exact = Path::new(path);
-                if exact.is_file() {
-                    Some(exact.to_path_buf())
-                } else {
-                    let root = if exact.has_root() { "/" } else { "." };
-                    find_ignoring_case(Path::new(root), path)
-                }
-            }
+            CompanionPath::Module(path) => find_ignoring_case(Path::new(path)),
             _ => None,
         }
     }
@@ -67,5 +70,17 @@ impl CompanionFiles for DiskCompanions {
             CompanionPath::Environment(_) | CompanionPath::Startup(_) => self.load(path).is_some(),
             _ => self.on_disk(path).is_some(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_paths_reach_players_with_slashes() {
+        assert_eq!(amiga_path(Path::new("songs/mdat.x")), "songs/mdat.x");
+        #[cfg(windows)]
+        assert_eq!(amiga_path(Path::new(r"C:\songs\mdat.x")), "C:/songs/mdat.x");
     }
 }

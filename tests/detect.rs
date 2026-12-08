@@ -1388,3 +1388,229 @@ fn startrekker_with_a_sound_file_is_audiosculpture() {
         Some("Startrekker")
     );
 }
+
+// Edges of the Custom check: the hunk table's size moves the code, and a
+// letter found late moves the tags.
+#[test]
+fn custom_tags_follow_the_hunk_table() {
+    const HUNK: &[u8] = &[0, 0, 3, 0xF3];
+    const TAG: &[u8] = &[0x80, 0x00, 0x44, 0x55];
+    assert_tags(&[
+        // One long of hunk table: code at $20, tags at $40, the last slot.
+        (
+            Some("CUST"),
+            file_of(
+                0x100,
+                &[
+                    (0, HUNK),
+                    (0x0B, &[1]),
+                    (0x20, b"DELI"),
+                    (0x2A, &[0, 0x20]),
+                    (0x6C, TAG),
+                ],
+            ),
+        ),
+        // "I" alone at $23 past the code: the offset follows it at $2D.
+        (
+            Some("CUST"),
+            file_of(
+                0x100,
+                &[
+                    (0, HUNK),
+                    (0x1C + 0x20, b"xxxI"),
+                    (0x1C + 0x2A, &[0, 0x40]),
+                    (0x1C + 0x48, TAG),
+                ],
+            ),
+        ),
+    ]);
+}
+
+// Edges of tfmxtest: Metal preview's size check, the 7-voice headers'
+// every field, the trackstep bounds, and the ST table's place.
+#[test]
+fn tfmx_checks_hold_at_their_edges() {
+    let empty: (usize, &[u8]) = (16, b"(Empty)         ");
+    let preview = |length: usize, word: &[u8]| {
+        file_over(
+            length,
+            &[(0, b"TFMX-SONG "), empty, (14, &[0x09, 0x20]), (3876, word)],
+            &[],
+        )
+    };
+    let song = |pieces: &[(usize, &[u8])]| tfmx_of(b"TFMX-SONG ", pieces);
+    let seven_voices: &[u8] = &[0xEF, 0xFE, 0x00, 0x03, 0xFF, 0x00, 0x00];
+    let mut cases = vec![
+        (Some("TFMX1.5"), preview(3977, &[0x93, 0x05])),
+        (Some("MDAT"), preview(3978, &[0x93, 0x05])),
+        (Some("TFMX1.5"), preview(0x1800, &[0x93, 0x06])),
+        // Steps from row 1 of subsong 0: $810 to $820.
+        (
+            Some("MDAT"),
+            song(&[(0x101, &[1]), (0x141, &[2]), (0x804, seven_voices)]),
+        ),
+        (
+            Some("TFMX7V"),
+            song(&[(0x101, &[1]), (0x141, &[2]), (0x814, seven_voices)]),
+        ),
+        // Steps ending at the file's end are skipped.
+        (
+            Some("MDAT"),
+            file_over(
+                0x810,
+                &[(0, b"TFMX-SONG ")],
+                &[(0x141, &[1]), (0x804, seven_voices)],
+            ),
+        ),
+        (
+            Some("TFMX7V"),
+            file_over(
+                0x811,
+                &[(0, b"TFMX-SONG ")],
+                &[(0x141, &[1]), (0x804, seven_voices)],
+            ),
+        ),
+        // Starting 8 bytes before the file is too far.
+        (
+            Some("MDAT"),
+            song(&[
+                (0x1D0, &[0xFF, 0xFF, 0xFF, 0xF8]),
+                (0x141, &[2]),
+                (12, seven_voices),
+            ]),
+        ),
+        // An instrument in the file's last word still counts.
+        (
+            Some("MDST"),
+            song(&[
+                (0x1D4, &[0, 0, 0x18, 0x10]),
+                (0x1D8, &[0, 0, 0x09, 0]),
+                (0x900, &[0, 0, 0x17, 0xF0]),
+                (0x17FC, &[64]),
+            ]),
+        ),
+        // The ST table must start more than 4 bytes before the end.
+        (
+            Some("MDAT"),
+            song(&[
+                (0x1D4, &[0, 0, 0x10, 0x10]),
+                (0x1D8, &[0, 0, 0x17, 0xFC]),
+                (0x17FC, &[0, 0, 0x10, 0]),
+                (0x1000, &[64]),
+            ]),
+        ),
+        (
+            Some("MDST"),
+            song(&[
+                (0x1D4, &[0, 0, 0x10, 0x10]),
+                (0x1D8, &[0, 0, 0x17, 0xFB]),
+                (0x17FB, &[0, 0, 0x10, 0]),
+                (0x1000, &[64]),
+            ]),
+        ),
+    ];
+    // Each known 7-voice header needs every field.
+    let bmwi: [(usize, &[u8]); 5] = [
+        (0x0E, &[0x08, 0xB0]),
+        (0x140, &[0x00, 0x0B]),
+        (0x1D2, &[0x02, 0x00]),
+        (0x200, &[0xFF, 0, 0, 0]),
+        (0x204, &[0x01, 0xF4, 0xFF, 0x00]),
+    ];
+    let bc_kid: [(usize, &[u8]); 5] = [
+        (0x0E, &[0x0A, 0xB0]),
+        (0x140, &[0x00, 0x15]),
+        (0x1D2, &[0x02, 0x00]),
+        (0x200, &[0xEF, 0xFE, 0, 3]),
+        (0x204, &[0, 0x0D, 0, 0]),
+    ];
+    for header in [bmwi, bc_kid] {
+        for missing in 0..header.len() {
+            let pieces: Vec<(usize, &[u8])> = header
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != missing)
+                .map(|(_, piece)| *piece)
+                .collect();
+            cases.push((Some("MDAT"), song(&pieces)));
+        }
+    }
+    // BC Kid's two title variants do not mix.
+    let mut mixed = bc_kid;
+    mixed[1] = (0x140, &[0x00, 0x16]);
+    cases.push((Some("MDAT"), song(&mixed)));
+    assert_tags(&cases);
+}
+
+// Edges of mod32check's header and sample checks.
+#[test]
+fn protracker_checks_hold_at_their_edges() {
+    let sample = |number: usize, fields: SampleFields| {
+        with_samples(protracker(&[]), number..number + 1, fields)
+    };
+    assert_tags(&[
+        // A file of the header alone.
+        (Some("MOD_NTK"), file_of(1084, &[(0x438, b"M.K.")])),
+        // A loop with no offset still counts against the sample's length.
+        (Some("MOD_DOC"), sample(0, [0, 1, 0, 0, 0, 0, 0, 2])),
+        // As many ProTracker-style samples as old-style ones still pass.
+        (
+            Some("MOD_NTK"),
+            with_samples(
+                sample(0, [0, 1, 0, 0, 0, 0, 0, 1]),
+                1..2,
+                [0, 1, 0, 0, 0, 0, 0, 0],
+            ),
+        ),
+        (
+            Some("MOD_NTK"),
+            protracker(&[(SCAN_31 + 4, &row(56, 0, 0))]),
+        ),
+    ]);
+}
+
+// Edges of mod15check's sample and effect checks.
+#[test]
+fn soundtracker_checks_hold_at_their_edges() {
+    let sample = |fields: SampleFields| with_samples(plain_15(), 0..1, fields);
+    let effect =
+        |effects: &[[u8; 4]]| soundtracker(SMALLEST_15, &[(PATTERNS_15 + 4, &effects.concat())]);
+    assert_tags(&[
+        (Some("MOD15_UST"), sample([0, 0, 1, 64, 0, 0, 0, 0])),
+        // Loops reaching 64 KiB, unless the sample is 10000 words or more.
+        (Some("MOD15_UST"), sample([0, 0, 0, 1, 0, 1, 0x7F, 0xFF])),
+        (Some("MOD15_MST"), sample([0, 0, 0, 1, 0, 2, 0x7F, 0xFF])),
+        (
+            Some("MOD15_UST"),
+            with_samples(
+                soundtracker(SMALLEST_15 - 4 + 0x1_0000, &[]),
+                0..1,
+                [0x80, 0, 0, 0, 0, 2, 0x7F, 0xFF],
+            ),
+        ),
+        // A loop past the sample's end, with no offset.
+        (
+            Some("MOD15_MST"),
+            with_samples(
+                soundtracker(SMALLEST_15 + 4, &[]),
+                0..1,
+                [0, 2, 0, 0, 0, 0, 0, 3],
+            ),
+        ),
+        // One PC period is allowed.
+        (Some("MOD15_UST"), effect(&[row(100, 0, 0)])),
+        (
+            Some("MOD15_MST"),
+            effect(&[row(0, 0xC, 0), row(0, 0x1, 0x0E)]),
+        ),
+        // Pitch bends decide before the samples do.
+        (
+            Some("MOD15_UST"),
+            with_samples(
+                effect(&[row(0, 0x1, 0x1F)]),
+                0..1,
+                [0, 0, 0, 1, 0, 1, 0x80, 0],
+            ),
+        ),
+    ]);
+}

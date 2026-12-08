@@ -8,7 +8,7 @@ use std::path::Path;
 
 use uade_core::{Filter, Panning, PlayerCatalog, Song, SongFiles};
 
-use crate::companions::DiskCompanions;
+use crate::companions::{DiskCompanions, amiga_path};
 use crate::files::{UadeFile, UadeFiles};
 
 /// What to play and how.
@@ -43,7 +43,7 @@ pub(crate) fn boot(files: &UadeFiles, request: &Request<'_>) -> Result<Booted, S
     let shown = request.module.display();
     let module = std::fs::read(request.module).map_err(|error| format!("{shown}: {error}"))?;
     let catalog = player_catalog(files)?;
-    let name = request.module.to_string_lossy();
+    let name = amiga_path(request.module);
     let module_directory = request
         .module
         .parent()
