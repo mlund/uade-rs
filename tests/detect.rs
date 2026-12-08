@@ -364,3 +364,277 @@ fn filter_and_panning_words_combine_as_uade_flags() {
         Panning::new(0.5)
     );
 }
+
+/// Each content tag as a player of the same name, so a test sees which
+/// rule matched.
+const TAGS: [&str; 18] = [
+    "MOD_PC", "SOG", "JPO", "SA_old", "SA", "MON", "FRED", "MA", "SA-P", "DW", "MMD3", "OCTAMED",
+    "MED", "MUG", "MUG2", "SYN", "APS", "ICE",
+];
+
+/// The tag the content alone gives, if any.
+fn content_tag(file: &[u8]) -> Option<String> {
+    let conf: String = TAGS
+        .iter()
+        .map(|tag| format!("{tag}\tprefixes={tag}\n"))
+        .collect();
+    let catalog = PlayerCatalog::parse(&conf);
+    catalog
+        .detect(file, "neutral")
+        .ok()
+        .filter(|detection| detection.by == DetectedBy::Content)
+        .map(|detection| detection.player.name().to_owned())
+}
+
+/// A zero file of `length` bytes with `pieces` written in.
+fn file_of(length: usize, pieces: &[(usize, &[u8])]) -> Vec<u8> {
+    let mut file = vec![0; length];
+    for (offset, bytes) in pieces {
+        if let Some(slot) = file.get_mut(*offset..offset + bytes.len()) {
+            slot.copy_from_slice(bytes);
+        }
+    }
+    file
+}
+
+/// Asserts each file gives `tag` (or no tag, for `None`).
+fn assert_tags(cases: &[(Option<&str>, Vec<u8>)]) {
+    for (index, (tag, file)) in cases.iter().enumerate() {
+        assert_eq!(content_tag(file).as_deref(), *tag, "case {index}");
+    }
+}
+
+// amifilemagic.c mod32check: a channel count at $438.
+#[test]
+fn multichannel_mods_are_found_by_their_marker() {
+    let at_438 = |marker: &[u8]| file_of(0x440, &[(0x438, marker)]);
+    assert_tags(&[
+        (Some("MOD_PC"), at_438(b"12CH")),
+        (Some("MOD_PC"), at_438(b"8CHN")),
+        (Some("MOD_PC"), at_438(b"TDZ")),
+        (Some("MOD_PC"), at_438(b"OCTA")),
+        (Some("MOD_PC"), at_438(b"CD81")),
+        (None, at_438(b"1xCH")),
+        (None, at_438(b"x1CH")),
+        (None, at_438(b"12CX")),
+        (None, at_438(b"xCHN")),
+        // The marker must end before the file does.
+        (None, file_of(0x43B, &[(0x438, b"TDZ")])),
+    ]);
+}
+
+#[test]
+fn hippel_players_are_found_by_their_jumps() {
+    assert_tags(&[
+        (
+            Some("SOG"),
+            file_of(64, &[(0, &[0x60]), (2, &[0x60]), (4, &[0x48, 0xE7])]),
+        ),
+        (
+            Some("SOG"),
+            file_of(64, &[(0, &[0x60]), (2, &[0x60]), (4, &[0x41, 0xFA])]),
+        ),
+        (
+            Some("SOG"),
+            file_of(64, &[(0, &[0x60, 0]), (4, &[0x60, 0]), (8, &[0x48, 0xE7])]),
+        ),
+        (
+            Some("SOG"),
+            file_of(
+                64,
+                &[
+                    (0, &[0x60, 0]),
+                    (4, &[0x60, 0]),
+                    (8, &[0x60, 0]),
+                    (12, &[0x60, 0]),
+                    (16, &[0x48, 0xE7]),
+                ],
+            ),
+        ),
+    ]);
+}
+
+#[test]
+fn steve_turner_needs_every_instruction() {
+    let pieces: [(usize, &[u8]); 7] = [
+        (0x00, &[0x2B, 0x7C]),
+        (0x08, &[0x2B, 0x7C]),
+        (0x10, &[0x2B, 0x7C]),
+        (0x18, &[0x2B, 0x7C]),
+        (0x20, &[0x30, 0x3C, 0x00, 0xFF]),
+        (0x24, &[0x32, 0x00, 0x4E, 0xB9]),
+        (0x2C, &[0x4E, 0x75]),
+    ];
+    let mut cases = vec![(Some("JPO"), file_of(64, &pieces))];
+    for missing in 0..pieces.len() {
+        let partial: Vec<_> = pieces
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != missing)
+            .map(|(_, piece)| *piece)
+            .collect();
+        cases.push((None, file_of(64, &partial)));
+    }
+    assert_tags(&cases);
+}
+
+#[test]
+fn jump_table_players_are_told_apart() {
+    let jumps = |extra: &[(usize, &[u8])]| {
+        let mut pieces: Vec<(usize, &[u8])> =
+            vec![(0, &[0x4E, 0xFA]), (4, &[0x4E, 0xFA]), (8, &[0x4E, 0xFA])];
+        pieces.extend_from_slice(extra);
+        file_of(256, &pieces)
+    };
+    let sonic = |third: u8, seventh: u8, eleventh: u8| {
+        jumps(&[
+            (2, &[0x00, third]),
+            (6, &[0x06, seventh]),
+            (10, &[0x07, eleventh]),
+        ])
+    };
+    assert_tags(&[
+        (Some("SA_old"), sonic(0x2A, 0xFC, 0x7C)),
+        (Some("SA"), sonic(0x1A, 0xC6, 0x3A)),
+        (None, sonic(0x1A, 0xC6, 0x00)),
+        // Jumps without Sonic Arranger's offsets: Mark II's check runs.
+        (
+            Some("MON"),
+            jumps(&[
+                (2, &[0x00, 0x10]),
+                (0x12, &[0x4B, 0xFA]),
+                (0x16, &[0x08, 0xAD, 0, 0]),
+            ]),
+        ),
+        (None, jumps(&[(2, &[0x00, 0x10]), (0x12, &[0x4B, 0xFA])])),
+        (
+            Some("FRED"),
+            jumps(&[
+                (0xC, &[0x4E, 0xFA]),
+                (0x10, &[0x4E, 0x75, 0x47, 0xFA]),
+                (0x1C, &[0x4E, 0x75]),
+            ]),
+        ),
+    ]);
+}
+
+#[test]
+fn signature_strings_need_all_their_parts() {
+    let sonic_packed = |byte_7: u8, byte_21: u8| {
+        file_of(
+            64,
+            &[
+                (0, &[0, 0, 0, 0x28]),
+                (7, &[byte_7]),
+                (0x20, &[0x21, byte_21, 0xFF, 0xFF]),
+            ],
+        )
+    };
+    assert_tags(&[
+        (
+            Some("MA"),
+            file_of(0x240, &[(0x16C, b"sa-team 89"), (0x234, b"dynamite89")]),
+        ),
+        (None, file_of(0x240, &[(0x16C, b"sa-team 89")])),
+        (None, file_of(0x240, &[(0x234, b"dynamite89")])),
+        (Some("SA-P"), sonic_packed(0x40, 0x54)),
+        (Some("SA-P"), sonic_packed(0x34, 0x44)),
+        (None, sonic_packed(0x33, 0x54)),
+        (None, sonic_packed(0x40, 0x55)),
+        (
+            None,
+            file_of(
+                64,
+                &[
+                    (0, &[0, 0, 0, 0x28]),
+                    (7, &[0x40]),
+                    (0x21, &[0x54, 0xFF, 0xFF]),
+                ],
+            ),
+        ),
+        (
+            None,
+            file_of(64, &[(7, &[0x40]), (0x20, &[0x21, 0x54, 0xFF, 0xFF])]),
+        ),
+        (
+            None,
+            file_of(
+                64,
+                &[(0, &[0, 0, 0, 0x28]), (7, &[0x40]), (0x20, &[0x21, 0x54])],
+            ),
+        ),
+    ]);
+}
+
+#[test]
+fn whittaker_lea_is_searched_after_the_branch() {
+    let whittaker = |lea_at: usize| {
+        file_of(
+            64,
+            &[
+                (0, &[0x48, 0xE7, 0xF1, 0xFE, 0x61, 0x00, 0x00, 0x10]),
+                (lea_at, &[0x47, 0xFA]),
+            ],
+        )
+    };
+    assert_tags(&[
+        (Some("DW"), whittaker(0x16)),
+        (Some("DW"), whittaker(0x1A)),
+        (None, whittaker(0x20)),
+    ]);
+}
+
+#[test]
+fn med_flavours_come_from_the_song_flags() {
+    // Song info at $10; its flags 767 and 768 bytes in.
+    let med = |version: u8, channels: u8, mixing: u8| {
+        file_of(
+            0x400,
+            &[
+                (0, &[b'M', b'M', b'D', version]),
+                (8, &[0, 0, 0, 0x10]),
+                (0x10 + 767, &[channels, mixing, 0]),
+            ],
+        )
+    };
+    assert_tags(&[
+        (Some("MED"), med(b'0', 0, 0)),
+        (Some("OCTAMED"), med(b'1', 0x40, 0)),
+        (Some("MMD3"), med(b'3', 0, 0x80)),
+        (Some("MMD3"), med(b'2', 0x40, 0x80)),
+        (None, med(b'4', 0, 0)),
+    ]);
+}
+
+#[test]
+fn other_ids_are_checked_exactly() {
+    let mugician = |version: u8| file_of(64, &[(1, b"MUGICIAN"), (9, &[version])]);
+    let synthesis = |version: u8, dot: u8| file_of(64, &[(0, b"Synth"), (5, &[version, dot])]);
+    let aprosys = |count: u8| file_of(64, &[(0, b"ADRVPACK"), (11, &[count])]);
+    let xpk = |size: u8, method: &[u8]| file_of(16, &[(0, b"XPKF"), (7, &[size]), (8, method)]);
+    assert_tags(&[
+        (Some("MUG"), mugician(b'1')),
+        (Some("MUG2"), mugician(b'2')),
+        (Some("SYN"), synthesis(b'3', b'.')),
+        (None, synthesis(b'4', b'.')),
+        (None, synthesis(b'3', b',')),
+        (Some("APS"), aprosys(1)),
+        (None, aprosys(0)),
+        (Some("ICE"), file_of(0x600, &[(0x5B8, b"IT10")])),
+        (Some("ICE"), file_of(0x600, &[(0x5B8, b"MTN\0")])),
+    ]);
+    // Packed only when the size and method both match.
+    let catalog = catalog();
+    assert_eq!(
+        catalog.detect(&xpk(8, b"SQSH"), "x").err(),
+        Some(NotDetected::Packed)
+    );
+    assert_ne!(
+        catalog.detect(&xpk(9, b"SQSH"), "x").err(),
+        Some(NotDetected::Packed)
+    );
+    assert_ne!(
+        catalog.detect(&xpk(8, b"NUKE"), "x").err(),
+        Some(NotDetected::Packed)
+    );
+}
