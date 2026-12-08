@@ -187,6 +187,78 @@ impl CustomRegister {
     }
 }
 
+/// Chip RAM as the host sees it while answering a guest call: big-endian
+/// values, all-or-nothing copies, and nothing outside chip RAM.
+pub(crate) struct GuestMemory<'a> {
+    board: &'a mut Board,
+}
+
+impl<'a> GuestMemory<'a> {
+    pub(crate) fn new(board: &'a mut Board) -> Self {
+        Self { board }
+    }
+
+    /// The longword at `address`; zero outside chip RAM, as the guest
+    /// would read it.
+    pub(crate) fn long(&self, address: u32) -> u32 {
+        self.board
+            .chip_ram_bytes(address)
+            .map_or(0, u32::from_be_bytes)
+    }
+
+    /// Writes nothing, and says so, if `address` is outside chip RAM.
+    pub(crate) fn set_long(&mut self, address: u32, value: u32) -> bool {
+        self.copy_in(address, &value.to_be_bytes())
+    }
+
+    /// `length` bytes at `address`; `None` unless all are in chip RAM.
+    pub(crate) fn bytes(&self, address: u32, length: usize) -> Option<&[u8]> {
+        let start = address as usize;
+        self.board.chip_ram.get(start..start.checked_add(length)?)
+    }
+
+    /// The zero-terminated string at `address`, cut at `max_length` bytes;
+    /// `None` outside chip RAM. UTF-8 if it is valid UTF-8 (so names the
+    /// host wrote come back unchanged), else Latin-1, the Amiga's own
+    /// character set.
+    pub(crate) fn c_string(&self, address: u32, max_length: usize) -> Option<String> {
+        let rest = self.board.chip_ram.get(address as usize..)?;
+        let end = rest
+            .iter()
+            .take(max_length)
+            .position(|byte| *byte == 0)
+            .unwrap_or(max_length.min(rest.len()));
+        let bytes = rest.get(..end)?;
+        Some(match std::str::from_utf8(bytes) {
+            Ok(text) => text.to_owned(),
+            Err(_) => bytes.iter().copied().map(char::from).collect(),
+        })
+    }
+
+    /// Writes `text` zero-terminated, as UTF-8 as UADE writes host names,
+    /// so [`c_string`] reads it back unchanged. Cut on a character boundary
+    /// to fit `capacity` bytes, terminator included.
+    ///
+    /// [`c_string`]: Self::c_string
+    pub(crate) fn set_c_string(&mut self, address: u32, text: &str, capacity: usize) -> bool {
+        let room = capacity.saturating_sub(1);
+        let end = text
+            .char_indices()
+            .map(|(index, character)| index + character.len_utf8())
+            .take_while(|end| *end <= room)
+            .last()
+            .unwrap_or(0);
+        let mut bytes = text.as_bytes().get(..end).unwrap_or_default().to_vec();
+        bytes.push(0);
+        self.copy_in(address, &bytes)
+    }
+
+    /// Copies all of `bytes` to `address`, or nothing if they do not fit.
+    pub(crate) fn copy_in(&mut self, address: u32, bytes: &[u8]) -> bool {
+        self.board.load(address, bytes).is_ok()
+    }
+}
+
 /// Output levels summed over some colour clocks; each clock contributes at
 /// most ±1.0 per side.
 #[derive(Debug, Clone, Copy, Default)]

@@ -104,6 +104,23 @@ fn verify(semver: bool) -> bool {
     ));
 
     let mut skipped = Vec::new();
+    // Tests named `real_*` run UADE's own score and players, which are
+    // never vendored, so they only run against a checkout.
+    if env::var_os("UADE_DIR").is_some() {
+        checks.push(Check::new(
+            "test real_* (UADE_DIR)",
+            &[
+                "test",
+                "--workspace",
+                "--release",
+                "--",
+                "--ignored",
+                "real_",
+            ],
+        ));
+    } else {
+        skipped.push("end-to-end tests (set UADE_DIR to a UADE checkout)");
+    }
     if has_subcommand("deny") {
         checks.push(Check::new("deny", &["deny", "check"]));
     } else {

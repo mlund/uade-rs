@@ -6,9 +6,14 @@
 //! Paula emulation are implementation details and never appear here.
 
 mod board;
+mod song;
 
-use board::Board;
+use board::{Board, GuestMemory};
 use m68k::{CpuCore, CpuType, CycleBatchControl, CycleBatchExit};
+pub use song::{
+    BootError, CompanionFiles, EndReason, Song, SongFiles, SongInfo, SongOptions, Status,
+    SubsongRange,
+};
 
 /// PAL colour clock: Paula's and Agnus's time base.
 const PAL_COLOUR_CLOCK_HZ: f64 = 3_546_895.0;
@@ -101,8 +106,9 @@ impl Machine {
     /// Output frames per second (PAL): 3 546 895 Hz / 80 ≈ 44 336.19.
     pub const FRAMES_PER_SECOND: f64 = PAL_COLOUR_CLOCK_HZ / COLOUR_CLOCKS_PER_FRAME as f64;
 
-    /// Chip RAM size: 512 KiB at address 0, as on an A500.
-    pub const CHIP_RAM_BYTES: u32 = 512 * 1024;
+    /// Chip RAM size: 8 MiB at address 0, as UADE configures its Amiga
+    /// (players and modules are loaded there, with no fast RAM).
+    pub const CHIP_RAM_BYTES: u32 = 8 * 1024 * 1024;
 
     /// A machine with blank chip RAM and the CPU not yet started.
     #[must_use]
@@ -147,14 +153,20 @@ impl Machine {
     /// [`start`](Self::start) has been called.
     pub fn render(&mut self, frames: &mut [StereoFrame]) {
         for frame in frames {
-            *frame = self.render_frame();
+            *frame = self.render_frame(&mut ());
         }
     }
 
-    fn render_frame(&mut self) -> StereoFrame {
+    /// Chip RAM, for a host setting up or answering the guest.
+    pub(crate) fn memory(&mut self) -> GuestMemory<'_> {
+        GuestMemory::new(&mut self.board)
+    }
+
+    /// The next frame, with `host` answering the guest's `TRAP`s.
+    pub(crate) fn render_frame(&mut self, host: &mut impl Host) -> StereoFrame {
         let (mut left, mut right) = (0.0_f32, 0.0_f32);
         for _ in 0..COLOUR_CLOCKS_PER_FRAME / COLOUR_CLOCKS_PER_SLICE {
-            self.run_cpu(COLOUR_CLOCKS_PER_SLICE);
+            self.run_cpu(COLOUR_CLOCKS_PER_SLICE, host);
             let slice = self.board.run(COLOUR_CLOCKS_PER_SLICE);
             left += slice.left;
             right += slice.right;
@@ -166,7 +178,7 @@ impl Machine {
         }
     }
 
-    fn run_cpu(&mut self, colour_clocks: u32) {
+    fn run_cpu(&mut self, colour_clocks: u32, host: &mut impl Host) {
         if !self.running {
             return;
         }
@@ -185,7 +197,7 @@ impl Machine {
                     CycleBatchControl::Continue
                 },
             );
-            let spent = batch.cycles + self.finish_batch(batch.exit, remaining);
+            let spent = batch.cycles + self.finish_batch(batch.exit, remaining, host);
             if spent <= 0 {
                 break;
             }
@@ -203,8 +215,10 @@ impl Machine {
 
     /// Extra cycles spent handling why a batch stopped. Trapping
     /// instructions are taken as ordinary exceptions through the guest's
-    /// vectors; a stopped CPU idles for the rest of the slice.
-    fn finish_batch(&mut self, exit: CycleBatchExit, remaining: i32) -> i32 {
+    /// vectors, after the host has seen `TRAP`s (so its replies are in
+    /// memory when the handler runs); a stopped CPU idles for the rest of
+    /// the slice.
+    fn finish_batch(&mut self, exit: CycleBatchExit, remaining: i32, host: &mut impl Host) -> i32 {
         let bus = &mut self.board;
         match exit {
             CycleBatchExit::BudgetExhausted | CycleBatchExit::BoundaryRequested => 0,
@@ -212,6 +226,7 @@ impl Machine {
             CycleBatchExit::AlineTrap { .. } => self.cpu.take_aline_exception(bus),
             CycleBatchExit::FlineTrap { .. } => self.cpu.take_fline_exception(bus),
             CycleBatchExit::TrapInstruction { trap_num } => {
+                host.trap(trap_num, &mut GuestMemory::new(bus));
                 self.cpu.take_trap_exception(bus, trap_num)
             }
             CycleBatchExit::Breakpoint { .. } => self.cpu.take_bkpt_exception(bus),
@@ -220,7 +235,25 @@ impl Machine {
     }
 }
 
+/// What answers the guest's `TRAP` calls.
+pub(crate) trait Host {
+    /// The guest executed `TRAP #number`; called before the exception is
+    /// taken, as UADE does for score's messages.
+    fn trap(&mut self, number: u8, memory: &mut GuestMemory<'_>);
+}
+
+/// A bare machine: traps go to the guest's own vectors only.
+impl Host for () {
+    fn trap(&mut self, _number: u8, _memory: &mut GuestMemory<'_>) {}
+}
+
+/// The `i16` magnitude of a full-scale (±1.0) level: 2^15, not
+/// `i16::MAX`, so Paula's levels (8-bit samples times 6-bit volumes, exact
+/// binary fractions) land on exact integers. +1.0 itself clips to
+/// `i16::MAX`.
+const FULL_SCALE: f32 = -(i16::MIN as f32);
+
 /// Full scale ±1.0 to `i16`; `as` saturates, so out-of-range input clips.
 fn to_sample(level: f32) -> i16 {
-    (level * 32768.0).round() as i16
+    (level * FULL_SCALE).round() as i16
 }

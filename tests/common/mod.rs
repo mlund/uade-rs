@@ -331,7 +331,7 @@ impl Program {
     pub(crate) fn count_down_through_trap(self, iterations: u32) -> Self {
         self.word(0x203C)
             .long(iterations)
-            .word(0x4E40)
+            .trap(0)
             .word(0x5380)
             .word(0x66FA)
     }
@@ -344,6 +344,33 @@ impl Program {
     /// `reset`: pulse the RESET line to the chips.
     pub(crate) fn reset_devices(self) -> Self {
         self.word(0x4E70)
+    }
+
+    /// `trap #number`
+    pub(crate) fn trap(self, number: u8) -> Self {
+        self.word(0x4E40 | u16::from(number & 0xF))
+    }
+
+    /// Park the CPU unless the longword at `address` equals `value`:
+    /// `cmpi.l #value,address.l / bne.s *`
+    pub(crate) fn park_unless_long_equals(self, value: u32, address: u32) -> Self {
+        self.word(0x0CB9)
+            .long(value)
+            .long(address)
+            .park_if_not_zero()
+    }
+
+    /// Store `bytes` at `address`, zero-padded to whole longwords.
+    pub(crate) fn store_bytes(mut self, bytes: &[u8], address: u32) -> Self {
+        for (index, chunk) in bytes.chunks(4).enumerate() {
+            let mut long = [0; 4];
+            long.get_mut(..chunk.len())
+                .unwrap_or_default()
+                .copy_from_slice(chunk);
+            let at = address + 4 * index as u32;
+            self = self.move_long_to_absolute(u32::from_be_bytes(long), at);
+        }
+        self
     }
 
     /// `nop`
