@@ -1,4 +1,5 @@
-//! A minimal Amiga for replaying music: a 68020 driving Paula over chip RAM.
+//! A minimal Amiga for replaying music: a 68020 driving Paula over chip RAM,
+//! timed by the vertical blank and the two CIAs' timers.
 //!
 //! [`Machine`] is the whole interface. Load code and samples into chip RAM,
 //! start the CPU, then pull audio with [`Machine::render`]. The CPU core and

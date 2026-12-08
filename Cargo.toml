@@ -17,6 +17,7 @@ license.workspace = true
 
 [dependencies]
 emu198x-commodore-paula-8364 = { version = "0.7.1", default-features = false }
+emu198x-mos-cia-8520 = { version = "0.1.1", default-features = false }
 m68k = { version = "0.18.4", default-features = false }
 
 [dev-dependencies]

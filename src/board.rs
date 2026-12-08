@@ -4,8 +4,16 @@
 //! Every address decodes to chip RAM, a known custom register, or nothing.
 //! "Nothing" reads as zero and ignores writes, so no guest access can fail.
 
+mod cias;
+
+use cias::{CiaAddress, CiaInterrupts, Cias, in_cia_space};
 use emu198x_commodore_paula_8364::{
-    AudioField, Paula8364, bits::INT_SETCLR as SET_CLEAR, decode::audio_register,
+    AudioField, Paula8364,
+    bits::{
+        INT_EXTER as EXTERNAL_REQUEST, INT_PORTS as PORTS_REQUEST, INT_SETCLR as SET_CLEAR,
+        INT_VERTB as VERTICAL_BLANK_REQUEST,
+    },
+    decode::audio_register,
 };
 use m68k::AddressBus;
 
@@ -93,12 +101,26 @@ struct Beam {
     line_position: u16,
 }
 
+/// What the beam crossed in one colour clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BeamEvent {
+    None,
+    LineStart,
+    FrameStart,
+}
+
 impl Beam {
-    fn advance(&mut self) {
+    fn advance(&mut self) -> BeamEvent {
         self.line_position += 1;
-        if self.line_position == COLOUR_CLOCKS_PER_LINE {
-            self.line_position = 0;
-            self.line = (self.line + 1) % LINES_PER_FRAME;
+        if self.line_position < COLOUR_CLOCKS_PER_LINE {
+            return BeamEvent::None;
+        }
+        self.line_position = 0;
+        self.line = (self.line + 1) % LINES_PER_FRAME;
+        if self.line == 0 {
+            BeamEvent::FrameStart
+        } else {
+            BeamEvent::LineStart
         }
     }
 }
@@ -180,6 +202,17 @@ struct Chipset {
     paula: Paula8364,
     dma_control: DmaControl,
     beam: Beam,
+    cias: Cias,
+}
+
+/// Latch the CIAs' new interrupts in Paula, where the CPU sees them.
+fn request_cia_interrupts(paula: &mut Paula8364, raised: CiaInterrupts) {
+    if raised.ports {
+        paula.write_intreq(SET_CLEAR | PORTS_REQUEST);
+    }
+    if raised.external {
+        paula.write_intreq(SET_CLEAR | EXTERNAL_REQUEST);
+    }
 }
 
 pub(crate) struct Board {
@@ -234,12 +267,14 @@ impl Board {
         sum
     }
 
-    /// Grant this colour clock's audio DMA slot, if any, and step Paula.
+    /// Grant this colour clock's audio DMA slot, if any, step Paula, and
+    /// raise the beam's interrupts.
     fn advance_colour_clock(&mut self) {
         let Chipset {
             paula,
             dma_control,
             beam,
+            cias,
         } = &mut self.chipset;
         let slot = AudioChannel::with_dma_slot_at(beam.line_position);
         let chip_ram = &self.chip_ram;
@@ -251,7 +286,11 @@ impl Board {
                 chip_ram.get(address).copied().unwrap_or(0)
             },
         );
-        beam.advance();
+        let beam_event = beam.advance();
+        if beam_event == BeamEvent::FrameStart {
+            paula.write_intreq(SET_CLEAR | VERTICAL_BLANK_REQUEST);
+        }
+        request_cia_interrupts(paula, cias.advance(beam_event));
     }
 
     fn read_custom(&self, register: CustomRegister) -> u16 {
@@ -259,6 +298,7 @@ impl Board {
             paula,
             dma_control,
             beam,
+            ..
         } = &self.chipset;
         match register {
             CustomRegister::DmaControlRead => dma_control.bits(),
@@ -322,10 +362,21 @@ impl Board {
 // Each access tries chip RAM in one slice first (the common case), then the
 // custom registers; anything else, including a word straddling the end of
 // chip RAM, falls back to bytes so it behaves like the bytes it covers.
+// Except CIA space: as in UAE, a word or long access there is one byte
+// access at its last byte, so it has one register's side effects at most.
 impl AddressBus for Board {
+    /// The RESET instruction. UADE resets every chip, beam and CIA
+    /// time of day included, so the chipset restarts as at power-on.
+    fn reset_devices(&mut self) {
+        self.reset_chipset();
+    }
+
     fn read_byte(&mut self, address: u32) -> u8 {
         if let Some([byte]) = self.chip_ram_bytes(address) {
             return byte;
+        }
+        if let Some(cia) = CiaAddress::at(address) {
+            return self.chipset.cias.read(cia);
         }
         let Some(register) = CustomRegister::at(address) else {
             return 0;
@@ -341,6 +392,9 @@ impl AddressBus for Board {
         if let Some(register) = CustomRegister::at(address) {
             return self.read_custom(register);
         }
+        if in_cia_space(address) {
+            return u16::from(self.read_byte(address.wrapping_add(1)));
+        }
         u16::from_be_bytes([
             self.read_byte(address),
             self.read_byte(address.wrapping_add(1)),
@@ -351,6 +405,9 @@ impl AddressBus for Board {
         if let Some(bytes) = self.chip_ram_bytes(address) {
             return u32::from_be_bytes(bytes);
         }
+        if in_cia_space(address) {
+            return u32::from(self.read_byte(address.wrapping_add(3)));
+        }
         let [high_0, high_1] = self.read_word(address).to_be_bytes();
         let [low_0, low_1] = self.read_word(address.wrapping_add(2)).to_be_bytes();
         u32::from_be_bytes([high_0, high_1, low_0, low_1])
@@ -359,6 +416,8 @@ impl AddressBus for Board {
     fn write_byte(&mut self, address: u32, value: u8) {
         if let Some(destination) = self.chip_ram_bytes_mut::<1>(address) {
             destination.copy_from_slice(&[value]);
+        } else if let Some(cia) = CiaAddress::at(address) {
+            self.chipset.cias.write(cia, value);
         } else if let Some(register) = CustomRegister::at(address) {
             // A 68000 byte write drives the same byte on both data-bus halves,
             // and the custom chips always latch the full word.
@@ -371,6 +430,9 @@ impl AddressBus for Board {
             destination.copy_from_slice(&value.to_be_bytes());
         } else if let Some(register) = CustomRegister::at(address) {
             self.write_custom(register, value);
+        } else if in_cia_space(address) {
+            let [_, low] = value.to_be_bytes();
+            self.write_byte(address.wrapping_add(1), low);
         } else {
             let [high, low] = value.to_be_bytes();
             self.write_byte(address, high);
@@ -381,6 +443,11 @@ impl AddressBus for Board {
     fn write_long(&mut self, address: u32, value: u32) {
         if let Some(destination) = self.chip_ram_bytes_mut::<4>(address) {
             destination.copy_from_slice(&value.to_be_bytes());
+            return;
+        }
+        if in_cia_space(address) {
+            let [.., low] = value.to_be_bytes();
+            self.write_byte(address.wrapping_add(3), low);
             return;
         }
         let [high_0, high_1, low_0, low_1] = value.to_be_bytes();

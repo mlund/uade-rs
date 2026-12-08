@@ -45,6 +45,13 @@ pub(crate) mod register {
     pub(crate) const AUDIO_CONTROL: u32 = 0xDF_F09E;
     pub(crate) const AUDIO_CONTROL_READ: u32 = 0xDF_F010;
 
+    /// Interrupt bit for vertical blank (level 3).
+    pub(crate) const VERTICAL_BLANK: u16 = 1 << 5;
+    /// Interrupt bit CIA-A raises (level 2).
+    pub(crate) const PORTS: u16 = 1 << 3;
+    /// Interrupt bit CIA-B raises (level 6).
+    pub(crate) const EXTERNAL: u16 = 1 << 13;
+
     /// Write bit 15 to set the other 1 bits; leave it clear to clear them.
     pub(crate) const SET: u16 = 0x8000;
     /// DMA control: master enable for all DMA.
@@ -73,6 +80,123 @@ pub(crate) mod register {
     pub(crate) fn audio_volume(channel: Channel) -> u32 {
         audio_location(channel) + 8
     }
+}
+
+/// One of the two 8520 CIAs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cia {
+    /// On odd addresses from `$BFE001`; interrupts on level 2.
+    A,
+    /// On even addresses from `$BFD000`; interrupts on level 6.
+    B,
+}
+
+/// A CIA register, numbered as the chip numbers them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CiaRegister {
+    PortA = 0x0,
+    PortB = 0x1,
+    PortADirection = 0x2,
+    PortBDirection = 0x3,
+    TimerALow = 0x4,
+    TimerAHigh = 0x5,
+    TimerBLow = 0x6,
+    TimerBHigh = 0x7,
+    TimeOfDayLow = 0x8,
+    TimeOfDayMiddle = 0x9,
+    TimeOfDayHigh = 0xA,
+    SerialData = 0xC,
+    InterruptControl = 0xD,
+    ControlA = 0xE,
+    ControlB = 0xF,
+}
+
+/// One of a CIA's two timers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Timer {
+    A,
+    B,
+}
+
+impl Timer {
+    /// The timer's control register.
+    pub(crate) fn control(self) -> CiaRegister {
+        match self {
+            Self::A => CiaRegister::ControlA,
+            Self::B => CiaRegister::ControlB,
+        }
+    }
+
+    /// The timer's underflow bit in the interrupt control register.
+    pub(crate) fn underflow_event(self) -> u8 {
+        match self {
+            Self::A => cia::TIMER_A,
+            Self::B => cia::TIMER_B,
+        }
+    }
+
+    pub(crate) fn latch_low(self) -> CiaRegister {
+        match self {
+            Self::A => CiaRegister::TimerALow,
+            Self::B => CiaRegister::TimerBLow,
+        }
+    }
+
+    pub(crate) fn latch_high(self) -> CiaRegister {
+        match self {
+            Self::A => CiaRegister::TimerAHigh,
+            Self::B => CiaRegister::TimerBHigh,
+        }
+    }
+}
+
+impl Cia {
+    /// Where `register` of this CIA sits: one register per 256 bytes.
+    pub(crate) fn address(self, register: CiaRegister) -> u32 {
+        let base = match self {
+            Self::A => 0xBF_E001,
+            Self::B => 0xBF_D000,
+        };
+        base + 0x100 * register as u32
+    }
+
+    /// The interrupt request bit this CIA raises.
+    pub(crate) fn interrupt_bit(self) -> u16 {
+        match self {
+            Self::A => register::PORTS,
+            Self::B => register::EXTERNAL,
+        }
+    }
+
+    /// The autovector for this CIA's interrupt level.
+    pub(crate) fn vector(self) -> u32 {
+        match self {
+            Self::A => 0x68,
+            Self::B => 0x78,
+        }
+    }
+}
+
+/// CIA control and interrupt-control bits.
+pub(crate) mod cia {
+    /// Control: the timer counts.
+    pub(crate) const START: u8 = 0x01;
+    /// Control: stop after one underflow.
+    pub(crate) const ONE_SHOT: u8 = 0x08;
+    /// Control: copy the latch into the counter now.
+    pub(crate) const FORCE_LOAD: u8 = 0x10;
+    /// Control B: count timer A underflows instead of E-clocks.
+    pub(crate) const COUNT_TIMER_A_UNDERFLOWS: u8 = 0x40;
+    /// Interrupt control: timer A underflow.
+    pub(crate) const TIMER_A: u8 = 0x01;
+    /// Interrupt control: timer B underflow.
+    pub(crate) const TIMER_B: u8 = 0x02;
+    /// Interrupt control: time-of-day alarm.
+    pub(crate) const ALARM: u8 = 0x04;
+    /// Control B: time-of-day writes set the alarm, not the counter.
+    pub(crate) const WRITE_ALARM: u8 = 0x80;
+    /// Interrupt control write: set (rather than clear) the given mask bits.
+    pub(crate) const SET: u8 = 0x80;
 }
 
 /// 68000 status register values.
@@ -104,9 +228,30 @@ impl Program {
         self
     }
 
+    /// `self` followed by `next`.
+    pub(crate) fn then(mut self, next: Self) -> Self {
+        self.words.extend(next.words);
+        self
+    }
+
     /// `move.w #value,address.l`
     pub(crate) fn move_word_to_absolute(self, value: u16, address: u32) -> Self {
         self.word(0x33FC).word(value).long(address)
+    }
+
+    /// `move.b #value,address.l`
+    pub(crate) fn move_byte_to_absolute(self, value: u8, address: u32) -> Self {
+        self.word(0x13FC).word(u16::from(value)).long(address)
+    }
+
+    /// `move.b address.l,d0`
+    pub(crate) fn move_byte_from_absolute(self, address: u32) -> Self {
+        self.word(0x1039).long(address)
+    }
+
+    /// `addq.w #1,address.l`
+    pub(crate) fn increment_word_at_absolute(self, address: u32) -> Self {
+        self.word(0x5279).long(address)
     }
 
     /// `move.l #value,address.l`
@@ -152,6 +297,28 @@ impl Program {
             .park_if_not_zero()
     }
 
+    /// Park the CPU unless the byte at `address` equals `value`:
+    /// `cmpi.b #value,address.l / bne.s *`
+    pub(crate) fn park_unless_byte_equals(self, value: u8, address: u32) -> Self {
+        self.word(0x0C39)
+            .word(u16::from(value))
+            .long(address)
+            .park_if_not_zero()
+    }
+
+    /// Run `body` repeatedly until the word at `address` equals `value`:
+    /// `.loop: body / cmpi.w #value,address.l / bne.s .loop`
+    pub(crate) fn repeat_until_word_equals(self, body: Self, value: u16, address: u32) -> Self {
+        let body_bytes = 2 * body.words.len();
+        // bne.s counts from the word after it; the compare is 8 bytes.
+        let back = i8::try_from(-((body_bytes + 8 + 2) as i32)).unwrap_or(i8::MIN);
+        self.then(body)
+            .word(0x0C79)
+            .word(value)
+            .long(address)
+            .word(0x6600 | u16::from(back as u8))
+    }
+
     /// Loop until the word at `address` equals `value`:
     /// `.wait: cmpi.w #value,address.l / bne.s .wait`
     pub(crate) fn wait_until_word_equals(self, value: u16, address: u32) -> Self {
@@ -172,6 +339,11 @@ impl Program {
     /// `bne.s *`: park the CPU if the last result was non-zero.
     pub(crate) fn park_if_not_zero(self) -> Self {
         self.word(0x66FE)
+    }
+
+    /// `reset`: pulse the RESET line to the chips.
+    pub(crate) fn reset_devices(self) -> Self {
+        self.word(0x4E70)
     }
 
     /// `nop`
@@ -208,6 +380,32 @@ impl Program {
 }
 
 pub(crate) const PROGRAM_ADDRESS: u32 = 0x1000;
+pub(crate) const HANDLER_ADDRESS: u32 = 0x3000;
+
+/// Full channel volume.
+pub(crate) const LOUD: u16 = 64;
+
+/// Frames per PAL scan line: 227 colour clocks / 80.
+pub(crate) const FRAMES_PER_LINE: f64 = 227.0 / 80.0;
+
+/// Frames from enabling a channel's DMA to its first sample byte: two words
+/// fetched, one DMA slot per line, then one period (200 colour clocks).
+pub(crate) fn dma_startup_frames() -> usize {
+    (2.0 * FRAMES_PER_LINE + 2.5).ceil() as usize
+}
+
+/// A machine with `loads` in chip RAM and the CPU started at `entry`.
+pub(crate) fn started_machine(
+    entry: u32,
+    loads: &[(u32, &[u8])],
+) -> Result<uade_core::Machine, uade_core::LoadError> {
+    let mut machine = uade_core::Machine::new();
+    for (address, bytes) in loads {
+        machine.load(*address, bytes)?;
+    }
+    machine.start(entry);
+    Ok(machine)
+}
 pub(crate) const SAMPLE_ADDRESS: u32 = 0x2000;
 
 /// Length of every test sample: one 8-byte loop.

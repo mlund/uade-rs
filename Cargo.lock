@@ -56,6 +56,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "emu198x-mos-cia-8520"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da28d1805c69739a3a5eff3587261a362f1ecb9fd93b3791bb132543d12688d7"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -205,6 +214,7 @@ name = "uade-core"
 version = "0.1.0"
 dependencies = [
  "emu198x-commodore-paula-8364",
+ "emu198x-mos-cia-8520",
  "m68k",
  "proptest",
 ]

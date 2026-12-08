@@ -1,10 +1,15 @@
 //! Behaviour of `Machine`, observed only through its public interface.
 
+#[expect(
+    dead_code,
+    reason = "shared test helpers; each test binary uses a subset"
+)]
 mod common;
 
 use common::{
-    Channel, POSITIVE_PULSE, PROGRAM_ADDRESS, Program, SAMPLE_ADDRESS, SQUARE_WAVE, extremes,
-    positive_peaks, register, rising_edges, start_looping_sample, status,
+    Channel, FRAMES_PER_LINE, HANDLER_ADDRESS, LOUD, POSITIVE_PULSE, PROGRAM_ADDRESS, Program,
+    SAMPLE_ADDRESS, SQUARE_WAVE, dma_startup_frames, extremes, positive_peaks, register,
+    rising_edges, start_looping_sample, started_machine, status,
 };
 use m68k::{AddressBus, CpuCore, CpuType};
 use proptest::prelude::*;
@@ -15,29 +20,15 @@ const SILENCE: StereoFrame = StereoFrame { left: 0, right: 0 };
 /// Frames rendered before measuring, so DMA start-up has settled.
 const SETTLE_FRAMES: usize = 100;
 
-const HANDLER_ADDRESS: u32 = 0x3000;
 /// Level 4 autovector: Paula raises audio interrupts on level 4.
 const LEVEL_4_VECTOR: u32 = 0x70;
 const ADDRESS_ERROR_VECTOR: u32 = 0x0C;
 
-const LOUD: u16 = 64;
 const QUIET: u16 = 32;
 
-/// Frames per PAL scan line: 227 colour clocks / 80.
-const FRAMES_PER_LINE: f64 = 227.0 / 80.0;
 /// Low enough that misreading the line counter's low byte (e.g. inverted)
 /// would end the wait hundreds of frames late.
 const AWAITED_LINE: u8 = 0x10;
-
-/// A machine with `loads` in chip RAM and the CPU started at `entry`.
-fn started_machine(entry: u32, loads: &[(u32, &[u8])]) -> Result<Machine, LoadError> {
-    let mut machine = Machine::new();
-    for (address, bytes) in loads {
-        machine.load(*address, bytes)?;
-    }
-    machine.start(entry);
-    Ok(machine)
-}
 
 /// A machine running `program` with `SQUARE_WAVE` in chip RAM, plus `extra`.
 fn running_with_square_wave(
@@ -115,12 +106,6 @@ fn first_sound(frames: &[StereoFrame]) -> Option<usize> {
 /// at `frame` can begin to sound.
 fn starts_within_dma_startup(first: Option<usize>, frame: usize) -> bool {
     first.is_some_and(|first| (frame..=frame + dma_startup_frames()).contains(&first))
-}
-
-/// Frames from enabling a channel's DMA to its first sample byte: two words
-/// fetched, one DMA slot per line, then one period (200 colour clocks).
-fn dma_startup_frames() -> usize {
-    (2.0 * FRAMES_PER_LINE + 2.5).ceil() as usize
 }
 
 #[test]
@@ -248,7 +233,16 @@ fn failed_load_leaves_memory_unchanged() -> Result<(), LoadError> {
 // harmless and read as zero; the CPU keeps running.
 #[test]
 fn program_touching_unmapped_memory_keeps_running() -> Result<(), LoadError> {
-    let unmapped = [0xF0_0000, 0xFF_FFFC, 0xDF_F1F0, 0xFFFF_FFFE];
+    // Includes CIA space that selects no register: CIA-A's unconnected
+    // register $B, and an address selecting neither chip.
+    let unmapped = [
+        0xF0_0000,
+        0xFF_FFFC,
+        0xDF_F1F0,
+        0xFFFF_FFFE,
+        0xBF_EB00,
+        0xBF_3000,
+    ];
     let mut program = Program::new();
     for address in unmapped {
         program = program
