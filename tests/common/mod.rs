@@ -1,28 +1,68 @@
 //! Test-only 68000 program builder. No assembler is installed, so test
 //! programs are encoded by hand; each method is one instruction.
 
-/// Custom-chip register addresses used by the tests.
+/// One of Paula's four audio channels, as a guest program addresses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    Zero,
+    One,
+    Two,
+    Three,
+}
+
+impl Channel {
+    pub const ALL: [Self; 4] = [Self::Zero, Self::One, Self::Two, Self::Three];
+
+    fn number(self) -> u16 {
+        self as u16
+    }
+
+    /// This channel's bit in DMA control and in the interrupt registers.
+    pub fn dma_bit(self) -> u16 {
+        1 << self.number()
+    }
+
+    pub fn interrupt_bit(self) -> u16 {
+        1 << (7 + self.number())
+    }
+}
+
+/// Custom-chip register addresses and bits: the guest-facing interface.
 pub mod register {
+    use super::Channel;
+
     pub const DMA_CONTROL: u32 = 0xDF_F096;
     pub const INTERRUPT_ENABLE: u32 = 0xDF_F09A;
     pub const INTERRUPT_REQUEST: u32 = 0xDF_F09C;
 
-    /// Base of audio channel `channel`'s register block.
-    pub const fn audio(channel: u32) -> u32 {
-        0xDF_F0A0 + 0x10 * channel
+    /// Write bit 15 to set the other 1 bits; leave it clear to clear them.
+    pub const SET: u16 = 0x8000;
+    /// DMA control: master enable for all DMA.
+    pub const DMA_MASTER_ENABLE: u16 = 1 << 9;
+    /// Interrupt enable: master enable for all interrupts.
+    pub const INTERRUPT_MASTER_ENABLE: u16 = 1 << 14;
+
+    fn audio(channel: Channel) -> u32 {
+        0xDF_F0A0 + 0x10 * u32::from(channel.number())
     }
-    pub const fn audio_location(channel: u32) -> u32 {
+    pub fn audio_location(channel: Channel) -> u32 {
         audio(channel)
     }
-    pub const fn audio_length(channel: u32) -> u32 {
+    pub fn audio_length(channel: Channel) -> u32 {
         audio(channel) + 4
     }
-    pub const fn audio_period(channel: u32) -> u32 {
+    pub fn audio_period(channel: Channel) -> u32 {
         audio(channel) + 6
     }
-    pub const fn audio_volume(channel: u32) -> u32 {
+    pub fn audio_volume(channel: Channel) -> u32 {
         audio(channel) + 8
     }
+}
+
+/// 68000 status register values.
+pub mod status {
+    /// Supervisor mode, interrupt mask 0: every level is taken.
+    pub const SUPERVISOR_INTERRUPTS_ENABLED: u16 = 0x2000;
 }
 
 /// Big-endian 68000 machine code under construction.
@@ -98,15 +138,17 @@ pub const SQUARE_WAVE: [u8; 8] = [0x40, 0x40, 0x40, 0x40, 0xC0, 0xC0, 0xC0, 0xC0
 pub const SQUARE_WAVE_PERIOD: u16 = 200;
 
 /// Register writes that start `channel` looping `SQUARE_WAVE` by DMA.
-pub fn start_square_wave(program: Program, channel: u32, volume: u16) -> Program {
+pub fn start_square_wave(program: Program, channel: Channel, volume: u16) -> Program {
     let length_in_words = (SQUARE_WAVE.len() / 2) as u16;
     program
         .move_long_to_absolute(SAMPLE_ADDRESS, register::audio_location(channel))
         .move_word_to_absolute(length_in_words, register::audio_length(channel))
         .move_word_to_absolute(SQUARE_WAVE_PERIOD, register::audio_period(channel))
         .move_word_to_absolute(volume, register::audio_volume(channel))
-        // SET | DMA master enable | this channel's audio DMA.
-        .move_word_to_absolute(0x8200 | (1 << channel), register::DMA_CONTROL)
+        .move_word_to_absolute(
+            register::SET | register::DMA_MASTER_ENABLE | channel.dma_bit(),
+            register::DMA_CONTROL,
+        )
 }
 
 /// Peak and trough of a stretch of one stereo side.

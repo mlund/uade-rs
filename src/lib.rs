@@ -6,12 +6,14 @@
 
 mod board;
 
-use board::{Board, CHIP_RAM_SIZE};
+use board::Board;
 use m68k::{CpuCore, CpuType};
 
-/// Colour clocks per output frame. With the PAL colour clock of
-/// 3 546 895 Hz this gives about 44 336 frames per second.
-pub const COLOUR_CLOCKS_PER_FRAME: u32 = 80;
+/// PAL colour clock: Paula's and Agnus's time base.
+const PAL_COLOUR_CLOCK_HZ: f64 = 3_546_895.0;
+
+/// Colour clocks averaged into one output frame.
+const COLOUR_CLOCKS_PER_FRAME: u32 = 80;
 
 /// The CPU runs at twice the colour clock (7.09 MHz on PAL).
 const CPU_CYCLES_PER_COLOUR_CLOCK: i32 = 2;
@@ -19,6 +21,7 @@ const CPU_CYCLES_PER_COLOUR_CLOCK: i32 = 2;
 /// Colour clocks the CPU runs ahead of the chipset in one go. Smaller means
 /// lower interrupt latency and more per-call overhead.
 const COLOUR_CLOCKS_PER_SLICE: u32 = 8;
+const _: () = assert!(COLOUR_CLOCKS_PER_FRAME.is_multiple_of(COLOUR_CLOCKS_PER_SLICE));
 
 /// Generous bound on one 68020 instruction plus exception entry, in cycles.
 const MAX_INSTRUCTION_CYCLES: i32 = 1024;
@@ -26,8 +29,14 @@ const MAX_INSTRUCTION_CYCLES: i32 = 1024;
 /// Status register at start: supervisor mode, all interrupts masked.
 const SUPERVISOR_INTERRUPTS_MASKED: u16 = 0x2700;
 
-/// One stereo output sample. `repr(C)` so a slice can be handed to host
-/// audio buffers (e.g. Web Audio) as interleaved left/right `i16`.
+/// One stereo output sample at [`Machine::FRAMES_PER_SECOND`]. `repr(C)` so
+/// a slice can be handed to host audio buffers (e.g. Web Audio) as
+/// interleaved left/right `i16`.
+///
+/// Gain: each side sums two channels, so one channel at full volume playing
+/// its largest sample reaches half of full scale; sample `$40` reaches a
+/// quarter (±8192). Each frame is the average of the output over its
+/// colour clocks; there is no filtering beyond that.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StereoFrame {
@@ -54,7 +63,8 @@ impl std::fmt::Display for LoadError {
         match self {
             Self::OutOfRange { address, length } => write!(
                 formatter,
-                "{length} bytes at ${address:06X} do not fit in {CHIP_RAM_SIZE} bytes of chip RAM"
+                "{length} bytes at ${address:06X} do not fit in {} bytes of chip RAM",
+                Machine::CHIP_RAM_BYTES
             ),
         }
     }
@@ -67,8 +77,10 @@ impl std::error::Error for LoadError {}
 /// Invariants callers can rely on:
 /// - Guest code cannot make the host fail: unmapped reads give zero and
 ///   unmapped writes are ignored.
-/// - Every frame is exactly [`COLOUR_CLOCKS_PER_FRAME`] colour clocks, so
-///   rendering in one call or many gives the same audio.
+/// - Every frame covers the same span of emulated time, so rendering in one
+///   call or many gives the same audio.
+/// - The CPU sees a change of interrupt level at most 8 colour clocks
+///   (about 2.3 µs) late.
 pub struct Machine {
     cpu: CpuCore,
     board: Board,
@@ -85,6 +97,12 @@ impl Default for Machine {
 }
 
 impl Machine {
+    /// Output frames per second (PAL): 3 546 895 Hz / 80 ≈ 44 336.19.
+    pub const FRAMES_PER_SECOND: f64 = PAL_COLOUR_CLOCK_HZ / COLOUR_CLOCKS_PER_FRAME as f64;
+
+    /// Chip RAM size: 512 KiB at address 0, as on an A500.
+    pub const CHIP_RAM_BYTES: u32 = 512 * 1024;
+
     /// A machine with blank chip RAM and the CPU not yet started.
     #[must_use]
     pub fn new() -> Self {
@@ -105,22 +123,20 @@ impl Machine {
     /// [`LoadError::OutOfRange`] if any byte would fall outside chip RAM; in
     /// that case nothing is written.
     pub fn load(&mut self, address: u32, bytes: &[u8]) -> Result<(), LoadError> {
-        if self.board.load(address, bytes) {
-            Ok(())
-        } else {
-            Err(LoadError::OutOfRange {
-                address,
-                length: bytes.len(),
-            })
-        }
+        self.board.load(address, bytes)
     }
 
-    /// Start (or restart) the CPU at `entry` in supervisor mode with all
-    /// interrupts masked and the stack at the top of chip RAM.
+    /// Start (or restart) at `entry`. Chip RAM is kept; the CPU and chipset
+    /// restart from power-on state, so nothing from a previous run plays on.
+    ///
+    /// The CPU begins in supervisor mode with all interrupts masked. Its
+    /// exception vectors are read from chip RAM at `$000..$400`, and its
+    /// stack grows down from the top of chip RAM, so keep that end free.
     pub fn start(&mut self, entry: u32) {
+        self.board.reset_chipset();
         self.cpu.pulse_reset();
         self.cpu.set_sr(SUPERVISOR_INTERRUPTS_MASKED);
-        self.cpu.set_sp(CHIP_RAM_SIZE as u32);
+        self.cpu.set_sp(Self::CHIP_RAM_BYTES);
         self.cpu.pc = entry;
         self.cpu_cycle_debt = 0;
         self.running = true;
@@ -138,12 +154,9 @@ impl Machine {
         let (mut left, mut right) = (0.0_f32, 0.0_f32);
         for _ in 0..COLOUR_CLOCKS_PER_FRAME / COLOUR_CLOCKS_PER_SLICE {
             self.run_cpu(COLOUR_CLOCKS_PER_SLICE);
-            for _ in 0..COLOUR_CLOCKS_PER_SLICE {
-                self.board.advance_colour_clock();
-                let (slice_left, slice_right) = self.board.output();
-                left += slice_left;
-                right += slice_right;
-            }
+            let slice = self.board.run(COLOUR_CLOCKS_PER_SLICE);
+            left += slice.left;
+            right += slice.right;
         }
         let average = COLOUR_CLOCKS_PER_FRAME as f32;
         StereoFrame {

@@ -3,14 +3,13 @@
 mod common;
 
 use common::{
-    PROGRAM_ADDRESS, Program, SAMPLE_ADDRESS, SQUARE_WAVE, extremes, register, rising_edges,
-    start_square_wave,
+    Channel, PROGRAM_ADDRESS, Program, SAMPLE_ADDRESS, SQUARE_WAVE, extremes, register,
+    rising_edges, start_square_wave, status,
 };
 use proptest::prelude::*;
 use uade_core::{LoadError, Machine, StereoFrame};
 
 const SILENCE: StereoFrame = StereoFrame { left: 0, right: 0 };
-const CHIP_RAM_END: u32 = 512 * 1024;
 
 /// Frames rendered before measuring, so DMA start-up has settled.
 const SETTLE_FRAMES: usize = 100;
@@ -37,7 +36,7 @@ fn running_with_square_wave(program: &Program) -> Result<Machine, LoadError> {
 }
 
 /// A machine playing `SQUARE_WAVE` on `channel`.
-fn playing_square_wave(channel: u32, volume: u16) -> Result<Machine, LoadError> {
+fn playing_square_wave(channel: Channel, volume: u16) -> Result<Machine, LoadError> {
     running_with_square_wave(&start_square_wave(Program::new(), channel, volume).branch_to_self())
 }
 
@@ -63,7 +62,7 @@ fn new_machine_renders_silence() {
 
 #[test]
 fn dma_square_wave_has_expected_period_and_amplitude() -> Result<(), LoadError> {
-    let mut machine = playing_square_wave(0, 64)?;
+    let mut machine = playing_square_wave(Channel::Zero, 64)?;
     let frames = render_after_settling(&mut machine, 200);
 
     // Sample $40 at full volume is half of one channel's range; a side
@@ -83,8 +82,10 @@ fn dma_square_wave_has_expected_period_and_amplitude() -> Result<(), LoadError> 
 
 // Invariant: channels 0 and 3 go left, 1 and 2 go right.
 #[test]
-fn channel0_left_only_channel1_right_only() -> Result<(), LoadError> {
-    for (channel, left_expected, right_expected) in [(0, true, false), (1, false, true)] {
+fn channels_zero_and_three_left_one_and_two_right() -> Result<(), LoadError> {
+    for channel in Channel::ALL {
+        let on_left = matches!(channel, Channel::Zero | Channel::Three);
+        let (left_expected, right_expected) = (on_left, !on_left);
         let mut machine = playing_square_wave(channel, 64)?;
         let frames = render_after_settling(&mut machine, 100);
         let left_active = frames.iter().any(|frame| frame.left != 0);
@@ -92,7 +93,7 @@ fn channel0_left_only_channel1_right_only() -> Result<(), LoadError> {
         assert_eq!(
             (left_active, right_active),
             (left_expected, right_expected),
-            "channel {channel}"
+            "{channel:?}"
         );
     }
     Ok(())
@@ -101,7 +102,6 @@ fn channel0_left_only_channel1_right_only() -> Result<(), LoadError> {
 const HANDLER_ADDRESS: u32 = 0x3000;
 /// Level 4 autovector: Paula raises audio interrupts on level 4.
 const LEVEL_4_VECTOR: u32 = 0x70;
-const AUDIO_CHANNEL_0_INTERRUPT: u16 = 1 << 7;
 
 // Invariant: the CPU sees Paula's interrupt level, so an audio interrupt
 // reaches a 68k handler. The handler halves channel 0's volume; the result
@@ -109,16 +109,15 @@ const AUDIO_CHANNEL_0_INTERRUPT: u16 = 1 << 7;
 #[test]
 fn audio_interrupt_reaches_handler() -> Result<(), LoadError> {
     let handler = Program::new()
-        .move_word_to_absolute(32, register::audio_volume(0))
-        .move_word_to_absolute(AUDIO_CHANNEL_0_INTERRUPT, register::INTERRUPT_REQUEST)
+        .move_word_to_absolute(32, register::audio_volume(Channel::Zero))
+        .move_word_to_absolute(Channel::Zero.interrupt_bit(), register::INTERRUPT_REQUEST)
         .return_from_exception();
-    // SET | master enable | audio channel 0.
     let enable_interrupt = Program::new().move_word_to_absolute(
-        0xC000 | AUDIO_CHANNEL_0_INTERRUPT,
+        register::SET | register::INTERRUPT_MASTER_ENABLE | Channel::Zero.interrupt_bit(),
         register::INTERRUPT_ENABLE,
     );
-    let program = start_square_wave(enable_interrupt, 0, 64)
-        .move_to_status_register(0x2000) // supervisor, interrupts unmasked
+    let program = start_square_wave(enable_interrupt, Channel::Zero, 64)
+        .move_to_status_register(status::SUPERVISOR_INTERRUPTS_ENABLED)
         .branch_to_self();
 
     let mut machine = started_machine(
@@ -139,12 +138,12 @@ fn audio_interrupt_reaches_handler() -> Result<(), LoadError> {
 // Invariant: a load either fits entirely in chip RAM or writes nothing.
 #[test]
 fn failed_load_leaves_memory_unchanged() -> Result<(), LoadError> {
-    let mut reference = playing_square_wave(0, 64)?;
+    let mut reference = playing_square_wave(Channel::Zero, 64)?;
     let expected = render_after_settling(&mut reference, 100);
 
-    let mut machine = playing_square_wave(0, 64)?;
+    let mut machine = playing_square_wave(Channel::Zero, 64)?;
     // Starts on the sample, runs past the end of chip RAM.
-    let overlapping = vec![0x7F; (CHIP_RAM_END - SAMPLE_ADDRESS) as usize + 1];
+    let overlapping = vec![0x7F; (Machine::CHIP_RAM_BYTES - SAMPLE_ADDRESS) as usize + 1];
     assert_eq!(
         machine.load(SAMPLE_ADDRESS, &overlapping),
         Err(LoadError::OutOfRange {
@@ -169,7 +168,7 @@ fn program_touching_unmapped_memory_keeps_running() -> Result<(), LoadError> {
             .move_word_to_absolute(0x1234, address)
             .move_word_from_absolute(address);
     }
-    let program = start_square_wave(program, 0, 64).branch_to_self();
+    let program = start_square_wave(program, Channel::Zero, 64).branch_to_self();
 
     let mut machine = running_with_square_wave(&program)?;
     let frames = render_after_settling(&mut machine, 100);
@@ -184,11 +183,11 @@ proptest! {
     fn render_is_chunking_invariant(chunks in prop::collection::vec(1usize..64, 1..12)) {
         let fail = |error: LoadError| TestCaseError::fail(error.to_string());
         let total: usize = chunks.iter().sum();
-        let mut whole = playing_square_wave(0, 64).map_err(fail)?;
+        let mut whole = playing_square_wave(Channel::Zero, 64).map_err(fail)?;
         let mut expected = vec![StereoFrame::default(); total];
         whole.render(&mut expected);
 
-        let mut chunked = playing_square_wave(0, 64).map_err(fail)?;
+        let mut chunked = playing_square_wave(Channel::Zero, 64).map_err(fail)?;
         let mut actual = Vec::with_capacity(total);
         for length in chunks {
             let mut part = vec![StereoFrame::default(); length];
@@ -197,4 +196,18 @@ proptest! {
         }
         prop_assert_eq!(actual, expected);
     }
+}
+
+// `start` restarts the chipset too: nothing from the previous run plays on.
+#[test]
+fn restart_silences_previous_run() -> Result<(), LoadError> {
+    let mut machine = playing_square_wave(Channel::Zero, 64)?;
+    render_after_settling(&mut machine, 10);
+
+    let idle = Program::new().branch_to_self();
+    machine.load(PROGRAM_ADDRESS, &idle.bytes())?;
+    machine.start(PROGRAM_ADDRESS);
+    let frames = render_after_settling(&mut machine, 100);
+    assert!(frames.iter().all(|frame| *frame == SILENCE));
+    Ok(())
 }

@@ -7,8 +7,9 @@
 use emu198x_commodore_paula_8364::{AudioField, Paula8364, decode::audio_register};
 use m68k::AddressBus;
 
-/// 512 KiB, as on an A500.
-pub(crate) const CHIP_RAM_SIZE: usize = 512 * 1024;
+use crate::{LoadError, Machine};
+
+const CHIP_RAM_SIZE: usize = Machine::CHIP_RAM_BYTES as usize;
 
 /// Colour clocks in one PAL scan line (the real line alternates 227/228;
 /// audio only needs each channel's slot to recur once a line).
@@ -34,7 +35,7 @@ pub(crate) enum AudioChannel {
 }
 
 impl AudioChannel {
-    pub(crate) const ALL: [Self; 4] = [Self::Zero, Self::One, Self::Two, Self::Three];
+    const ALL: [Self; 4] = [Self::Zero, Self::One, Self::Two, Self::Three];
 
     fn from_index(index: u8) -> Option<Self> {
         Self::ALL.get(usize::from(index)).copied()
@@ -43,20 +44,6 @@ impl AudioChannel {
     fn index(self) -> u8 {
         self as u8
     }
-
-    /// Hard-wired on the board: 0 and 3 left, 1 and 2 right.
-    pub(crate) fn side(self) -> StereoSide {
-        match self {
-            Self::Zero | Self::Three => StereoSide::Left,
-            Self::One | Self::Two => StereoSide::Right,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StereoSide {
-    Left,
-    Right,
 }
 
 /// DMA control (DMACON). Only the bits audio needs are named.
@@ -126,6 +113,14 @@ impl CustomRegister {
     }
 }
 
+/// Output levels summed over some colour clocks; each clock contributes at
+/// most ±1.0 per side.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct StereoSum {
+    pub(crate) left: f32,
+    pub(crate) right: f32,
+}
+
 pub(crate) struct Board {
     chip_ram: Vec<u8>,
     paula: Paula8364,
@@ -143,19 +138,26 @@ impl Board {
         }
     }
 
+    /// Back to power-on state, keeping chip RAM: Paula, DMA control and
+    /// the beam position all restart.
+    pub(crate) fn reset_chipset(&mut self) {
+        self.paula = Paula8364::new();
+        self.dma_control = DmaControl::default();
+        self.line_position = 0;
+    }
+
     /// Writes `bytes` at `address` only if all of them fit in chip RAM.
-    pub(crate) fn load(&mut self, address: u32, bytes: &[u8]) -> bool {
+    pub(crate) fn load(&mut self, address: u32, bytes: &[u8]) -> Result<(), LoadError> {
         let start = address as usize;
-        match start
+        let destination = start
             .checked_add(bytes.len())
             .and_then(|end| self.chip_ram.get_mut(start..end))
-        {
-            Some(destination) => {
-                destination.copy_from_slice(bytes);
-                true
-            }
-            None => false,
-        }
+            .ok_or(LoadError::OutOfRange {
+                address,
+                length: bytes.len(),
+            })?;
+        destination.copy_from_slice(bytes);
+        Ok(())
     }
 
     /// The 68k interrupt priority level Paula is asserting.
@@ -163,9 +165,22 @@ impl Board {
         self.paula.compute_ipl()
     }
 
-    /// Advance one colour clock: grant this clock's audio DMA slot, if any,
-    /// and step Paula's output.
-    pub(crate) fn advance_colour_clock(&mut self) {
+    /// Run the chipset for `colour_clocks` and return the summed output.
+    pub(crate) fn run(&mut self, colour_clocks: u32) -> StereoSum {
+        let mut sum = StereoSum::default();
+        for _ in 0..colour_clocks {
+            self.advance_colour_clock();
+            // The crate wires channels 1+2 left and 0+3 right; the Amiga
+            // board (and C UADE) wire 0+3 left and 1+2 right.
+            let (channels_one_and_two, channels_zero_and_three) = self.paula.mix_audio_stereo();
+            sum.left += channels_zero_and_three;
+            sum.right += channels_one_and_two;
+        }
+        sum
+    }
+
+    /// Grant this colour clock's audio DMA slot, if any, and step Paula.
+    fn advance_colour_clock(&mut self) {
         let slot = self
             .line_position
             .checked_sub(FIRST_AUDIO_SLOT)
@@ -179,14 +194,6 @@ impl Board {
             |address| chip_ram.get(address as usize).copied().unwrap_or(0),
         );
         self.line_position = (self.line_position + 1) % COLOUR_CLOCKS_PER_LINE;
-    }
-
-    /// Current analogue output per side, full scale ±1.0.
-    pub(crate) fn output(&self) -> (f32, f32) {
-        // The crate wires 1+2 left and 0+3 right; the board does the reverse.
-        let (channels_one_and_two, channels_zero_and_three) = self.paula.mix_audio_stereo();
-        debug_assert_eq!(AudioChannel::Zero.side(), StereoSide::Left);
-        (channels_zero_and_three, channels_one_and_two)
     }
 
     fn read_custom(&self, register: CustomRegister) -> u16 {
