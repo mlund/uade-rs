@@ -13,7 +13,10 @@ have been impossible without it.
 ## Use
 
 The `uade-rs` command plays modules, renders WAV files, detects players, and
-lists available players. Install it with the `cli` feature:
+lists available players. Prebuilt binaries for macOS (Apple silicon and
+Intel) and Windows are on the
+[releases page](https://github.com/mlund/uade-rs/releases). Or install it
+with the `cli` feature:
 
 ```sh
 cargo install uade --features cli
@@ -68,7 +71,7 @@ The CPU is the `m68k` crate's 68020, not UAE's, so timing may differ.
 - No panics, no `unsafe`.
 - Minimal dependencies; the library builds for WebAssembly.
 - Strict lints and static analysis: `cargo xtask verify` (clippy, `cargo deny`, tests, docs); `cargo xtask mutants` for mutation testing.
-- The port took roughly one working day for a LLM assisted human;
+- The initial v0.1.0 port took roughly one working day for a LLM assisted human;
   see [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for house rules.
 
 ## License
