@@ -4,7 +4,7 @@
 //! Amiga paths players ask for, resolved as UADE resolves them
 //! (`uade_find_amiga_file`, unixsupport.c).
 
-use uade::CompanionPath;
+use super::CompanionPath;
 
 #[test]
 fn volumes_map_as_uade_maps_them() {

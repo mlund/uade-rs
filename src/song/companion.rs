@@ -26,7 +26,7 @@ impl<'a> CompanionPath<'a> {
     /// Where `amiga_path` points; `None` for a volume UADE does not know,
     /// or a volume path climbing out with `..`.
     #[must_use]
-    pub fn parse(amiga_path: &'a str) -> Option<Self> {
+    pub(crate) fn parse(amiga_path: &'a str) -> Option<Self> {
         let Some((volume, rest)) = amiga_path.split_once(':') else {
             return Some(Self::Module(amiga_path));
         };
@@ -63,3 +63,6 @@ impl std::fmt::Display for CompanionPath<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

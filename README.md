@@ -35,7 +35,7 @@ command line or host audio:
 
 ```toml
 [dependencies]
-uade = "0.2"
+uade = "0.3"
 ```
 
 The `players` feature (the default) builds in UADE's players, one item each

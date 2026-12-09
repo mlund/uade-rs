@@ -9,7 +9,7 @@ license = "GPL-2.0-or-later"
 
 [package]
 name = "uade"
-version = "0.2.0"
+version = "0.3.0"
 edition.workspace = true
 rust-version.workspace = true
 # GPL Rust code, LGPL score and players of mixed licences: see COPYING.uade.

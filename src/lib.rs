@@ -6,9 +6,8 @@
 //!
 //! [`Song`] plays a module with one of UADE's eagleplayers, booted by
 //! UADE's score; [`PlayerCatalog`] picks the player from eagleplayer.conf.
-//! [`Machine`] is the bare machine underneath, for raw programs. The CPU
-//! core and Paula emulation are implementation details and never appear
-//! here.
+//! The machine underneath, its CPU core and Paula emulation are
+//! implementation details and never appear here.
 //!
 //! [`SCORE`] is built in. UADE's players are in [`players`], with the
 //! `players` feature (the default), or in any UADE installation. The `cli`
@@ -25,9 +24,11 @@ mod output;
 #[cfg(feature = "players")]
 pub mod players;
 mod song;
+#[cfg(test)]
+mod tests;
 
 pub use channels::{ChannelFrame, ChannelState};
-pub use detect::{DetectedBy, Detection, NotDetected, Player, PlayerCatalog, PlayerSetting};
+pub use detect::{DetectedBy, Detection, NotDetected, Player, PlayerCatalog};
 pub use info::{ModuleInfo, Sample, SampleDetails};
 pub use output::{Filter, Panning};
 
@@ -49,6 +50,9 @@ const PAL_COLOUR_CLOCK_HZ: f64 = 3_546_895.0;
 /// Colour clocks averaged into one output frame.
 const COLOUR_CLOCKS_PER_FRAME: u32 = 80;
 
+/// Output frames per second (PAL): 3 546 895 Hz / 80 ≈ 44 336.19.
+pub const FRAMES_PER_SECOND: f64 = PAL_COLOUR_CLOCK_HZ / COLOUR_CLOCKS_PER_FRAME as f64;
+
 /// The CPU runs at twice the colour clock (7.09 MHz on PAL).
 const CPU_CYCLES_PER_COLOUR_CLOCK: i32 = 2;
 
@@ -63,15 +67,14 @@ const MAX_INSTRUCTION_CYCLES: i32 = 1024;
 /// Status register at start: supervisor mode, all interrupts masked.
 const SUPERVISOR_INTERRUPTS_MASKED: u16 = 0x2700;
 
-/// One stereo output sample at [`Machine::FRAMES_PER_SECOND`]. `repr(C)` so
+/// One stereo output sample at [`FRAMES_PER_SECOND`]. `repr(C)` so
 /// a slice can be handed to host audio buffers (e.g. Web Audio) as
 /// interleaved left/right `i16`.
 ///
 /// Gain: each side sums two channels, so one channel at full volume playing
 /// its largest sample reaches half of full scale; sample `$40` reaches a
 /// quarter (±8192). Each frame is the average of the output over its
-/// colour clocks. A [`Machine`] gives that as it is; a [`Song`] then
-/// applies its [`Filter`] and [`Panning`].
+/// colour clocks; a [`Song`] then applies its [`Filter`] and [`Panning`].
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StereoFrame {
@@ -83,7 +86,7 @@ pub struct StereoFrame {
 
 /// Why [`Machine::load`] refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LoadError {
+pub(crate) enum LoadError {
     /// Some of `length` bytes from `address` fall outside chip RAM.
     OutOfRange {
         /// First byte the load would write.
@@ -116,7 +119,7 @@ impl std::error::Error for LoadError {}
 ///   call or many gives the same audio.
 /// - The CPU sees a change of interrupt level at most 8 colour clocks
 ///   (about 2.3 µs) late.
-pub struct Machine {
+pub(crate) struct Machine {
     cpu: CpuCore,
     board: Board,
     running: bool,
@@ -133,16 +136,13 @@ impl Default for Machine {
 }
 
 impl Machine {
-    /// Output frames per second (PAL): 3 546 895 Hz / 80 ≈ 44 336.19.
-    pub const FRAMES_PER_SECOND: f64 = PAL_COLOUR_CLOCK_HZ / COLOUR_CLOCKS_PER_FRAME as f64;
-
     /// Chip RAM size: 8 MiB at address 0, as UADE configures its Amiga
     /// (players and modules are loaded there, with no fast RAM).
-    pub const CHIP_RAM_BYTES: u32 = 8 * 1024 * 1024;
+    pub(crate) const CHIP_RAM_BYTES: u32 = 8 * 1024 * 1024;
 
     /// A machine with blank chip RAM and the CPU not yet started.
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut cpu = CpuCore::new();
         cpu.set_cpu_type(CpuType::M68020);
         Self {
@@ -160,7 +160,8 @@ impl Machine {
     ///
     /// [`LoadError::OutOfRange`] if any byte would fall outside chip RAM; in
     /// that case nothing is written.
-    pub fn load(&mut self, address: u32, bytes: &[u8]) -> Result<(), LoadError> {
+    #[cfg(test)]
+    pub(crate) fn load(&mut self, address: u32, bytes: &[u8]) -> Result<(), LoadError> {
         self.board.load(address, bytes)
     }
 
@@ -170,7 +171,7 @@ impl Machine {
     /// The CPU begins in supervisor mode with all interrupts masked. Its
     /// exception vectors are read from chip RAM at `$000..$400`, and its
     /// stack grows down from the top of chip RAM, so keep that end free.
-    pub fn start(&mut self, entry: u32) {
+    pub(crate) fn start(&mut self, entry: u32) {
         self.board.reset_chipset();
         self.cpu.pulse_reset();
         self.cpu.set_sr(SUPERVISOR_INTERRUPTS_MASKED);
@@ -182,7 +183,8 @@ impl Machine {
 
     /// Fill `frames` with the next stretch of audio. Silent until
     /// [`start`](Self::start) has been called.
-    pub fn render(&mut self, frames: &mut [StereoFrame]) {
+    #[cfg(test)]
+    pub(crate) fn render(&mut self, frames: &mut [StereoFrame]) {
         for frame in frames {
             *frame = self.render_frame(&mut ()).0;
         }

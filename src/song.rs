@@ -19,7 +19,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crate::board::GuestMemory;
-use crate::{ChannelFrame, ChannelState, Filter, Host, Machine, Panning, StereoFrame};
+use crate::{
+    ChannelFrame, ChannelState, FRAMES_PER_SECOND, Filter, Host, Machine, Panning, StereoFrame,
+};
 
 /// Where UADE puts things, and the mailbox both sides read (UADE
 /// `src/uade.c`, score `amigasrc/score/score.s`).
@@ -301,8 +303,7 @@ impl CompanionFiles for BTreeMap<String, Vec<u8>> {
 ///   after the song has ended; an ended song stays ended.
 /// - Every message score sends is answered before its handler returns;
 ///   messages this crate does not know are ignored.
-/// - As with [`Machine`], how frames are split across calls does not
-///   change them.
+/// - How frames are split across calls does not change them.
 pub struct Song {
     machine: Machine,
     score: ScoreLink,
@@ -333,8 +334,7 @@ impl Song {
         machine.start(address::SCORE);
         let mut score = ScoreLink::new(Box::new(companions), &options.player_options);
         // Whole frames, rounded up; `as` saturates a huge limit.
-        let start_limit =
-            (options.start_limit.as_secs_f64() * Machine::FRAMES_PER_SECOND).ceil() as u64;
+        let start_limit = (options.start_limit.as_secs_f64() * FRAMES_PER_SECOND).ceil() as u64;
         for _ in 0..start_limit {
             if score.phase != Phase::Starting {
                 break;

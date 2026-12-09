@@ -15,7 +15,6 @@ use proptest::prelude::*;
 use std::collections::BTreeMap;
 use uade::{
     CompanionFiles, CompanionPath, DetectedBy, Filter, NotDetected, Panning, PlayerCatalog,
-    PlayerSetting,
 };
 
 /// Lines from UADE's eagleplayer.conf, plus a content-only player.
@@ -59,45 +58,6 @@ fn file_with(offset: usize, bytes: &[u8], length: usize) -> Vec<u8> {
     file
 }
 
-#[test]
-fn conf_lists_players_with_their_settings() {
-    let catalog = catalog();
-    assert_eq!(catalog.players().len(), 8);
-    let ptk = catalog.player("ptk-prowiz");
-    assert_eq!(
-        ptk.map(|player| player.settings().to_vec()),
-        Some(vec![
-            PlayerSetting::PlayerOption("type:st24".to_owned()),
-            PlayerSetting::AlwaysEnds,
-        ])
-    );
-    // `comment:` ends the line: never_ends is not a setting.
-    let jason = catalog.player("JasonPage");
-    assert_eq!(
-        jason.map(|player| player.settings().to_vec()),
-        Some(vec![PlayerSetting::BrokenSongEnd])
-    );
-}
-
-#[test]
-fn every_setting_and_prefix_is_kept() {
-    let catalog = PlayerCatalog::parse("Some\tprefixes=a,b\tnever_ends\tspeed_hack\tNTSC\tfoo\n");
-    let player = catalog.player("some");
-    assert_eq!(
-        player.map(|player| player.settings().to_vec()),
-        Some(vec![
-            PlayerSetting::NeverEnds,
-            PlayerSetting::SpeedHack,
-            PlayerSetting::Ntsc,
-            PlayerSetting::Other("foo".to_owned()),
-        ])
-    );
-    assert_eq!(
-        player.map(|player| player.prefixes().to_vec()),
-        Some(vec!["a".to_owned(), "b".to_owned()])
-    );
-}
-
 // Players can carry their own filter and panning.
 #[test]
 fn players_can_set_filter_and_panning() {
@@ -106,19 +66,6 @@ fn players_can_set_filter_and_panning() {
          Plain\tprefixes=p\n\
          Wide\tprefixes=w\ta1200\tno_panning\n\
          Broken\tprefixes=x\tpanning=3\n",
-    );
-    let settings = |name| {
-        catalog
-            .player(name)
-            .map(|player| player.settings().to_vec())
-    };
-    assert_eq!(
-        settings("Bright"),
-        Some(vec![
-            PlayerSetting::Filter(Filter::Off),
-            PlayerSetting::Filter(Filter::A500),
-            PlayerSetting::Panning(Panning::new(1.0).unwrap_or(Panning::HARD_STEREO)),
-        ])
     );
     let options = |name| catalog.player(name).map(|player| player.song_options());
     let bright = options("Bright");
@@ -151,17 +98,6 @@ fn refusals_explain_themselves() {
     assert!(NotDetected::Packed.to_string().contains("packed"));
     assert!(NotDetected::NotMusic.to_string().contains("not music"));
     assert!(NotDetected::Unknown.to_string().contains("no player"));
-}
-
-// As UADE: setting names in any case; any word starting `comment` ends
-// the line.
-#[test]
-fn conf_words_match_as_uade_matches_them() {
-    let catalog = PlayerCatalog::parse("P\tprefixes=p\tEPOPT=type:x\tcomment=why never_ends\n");
-    assert_eq!(
-        catalog.player("P").map(|player| player.settings().to_vec()),
-        Some(vec![PlayerSetting::PlayerOption("type:x".to_owned())])
-    );
 }
 
 #[test]

@@ -8,6 +8,14 @@ Upstream changes since then:
 git -C path/to/uade log <commit>..origin/master -- players eagleplayer.conf amigasrc/score
 ```
 
+## 0.3.0
+
+Upstream: `22ab77628d13f35af716e1d75072edfbbd30d858` (2026-11-29).
+
+- Smaller API. Breaking: `Machine` and `LoadError`, `PlayerSetting` with
+  `Player::settings`, and `CompanionPath::parse` are no longer public.
+  `Machine::FRAMES_PER_SECOND` is now `uade::FRAMES_PER_SECOND`.
+
 ## 0.2.0
 
 Upstream: `22ab77628d13f35af716e1d75072edfbbd30d858` (2026-11-29).

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use uade::{Filter, Machine, ModuleInfo, Panning, PlayerCatalog, Status, StereoFrame};
+use uade::{FRAMES_PER_SECOND, Filter, ModuleInfo, Panning, PlayerCatalog, Status, StereoFrame};
 
 use crate::boot::{Request, boot};
 use crate::companions::{DiskCompanions, amiga_path};
@@ -182,11 +182,11 @@ fn render(
     eprintln!("{}: {}", song.module.display(), booted.player);
     let failed = |error: std::io::Error| format!("{}: {error}", output.display());
     let file = std::fs::File::create(output).map_err(failed)?;
-    let rate = Machine::FRAMES_PER_SECOND.round() as u32;
+    let rate = FRAMES_PER_SECOND.round() as u32;
     let mut wav = wav::Writer::new(std::io::BufWriter::new(file), rate).map_err(failed)?;
     // Renders a second at a time, so the WAV streams out instead of buffering the song.
-    let second = Machine::FRAMES_PER_SECOND.ceil() as usize;
-    let mut left = (seconds * Machine::FRAMES_PER_SECOND) as usize;
+    let second = FRAMES_PER_SECOND.ceil() as usize;
+    let mut left = (seconds * FRAMES_PER_SECOND) as usize;
     let mut piece = vec![StereoFrame::default(); second];
     while left > 0 {
         let frames = piece.get_mut(..second.min(left)).unwrap_or_default();

@@ -5,7 +5,7 @@
 //! filters and UADE's panning, as in C UADE (`audio.c` `filter`,
 //! `effects.c` `pan`) so songs sound as they do there.
 
-use crate::Machine;
+use crate::FRAMES_PER_SECOND;
 
 /// The Amiga model whose output filters to copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -68,7 +68,7 @@ const DENORMAL_OFFSET: f32 = 1e-10 / 32768.0;
 /// output, frequency-warped as UADE's `rc_calculate_a0` does. UADE's
 /// cut-offs are tuned to this formula, not exact -3 dB points.
 fn one_pole_weight(cutoff_hz: f64) -> f32 {
-    let rate = Machine::FRAMES_PER_SECOND;
+    let rate = FRAMES_PER_SECOND;
     if cutoff_hz >= rate / 2.0 {
         return 1.0;
     }
@@ -172,7 +172,7 @@ mod tests {
     /// Steady-state amplitude of a unit sine at `hz` through `stage`.
     fn gain(filter: Filter, led_on: bool, hz: f64) -> f64 {
         let mut stage = OutputStage::new(filter, Panning::HARD_STEREO);
-        let step = 2.0 * std::f64::consts::PI * hz / Machine::FRAMES_PER_SECOND;
+        let step = 2.0 * std::f64::consts::PI * hz / FRAMES_PER_SECOND;
         let settle = 20_000;
         (0..settle + 4000)
             .map(|n| {
@@ -187,7 +187,7 @@ mod tests {
     /// |H| of one bilinear-corrected one-pole low-pass at `hz`, from UADE's
     /// formula for the weight `a`: H(z) = a / (1 − (1 − a)·z⁻¹).
     fn one_pole(cutoff: f64, hz: f64) -> f64 {
-        let rate = Machine::FRAMES_PER_SECOND;
+        let rate = FRAMES_PER_SECOND;
         let warped = 2.0 * (std::f64::consts::PI * cutoff / rate).tan();
         let a = 1.0 / (1.0 + 1.0 / warped);
         let w = 2.0 * std::f64::consts::PI * hz / rate;

@@ -34,7 +34,7 @@ pub struct Player {
 /// A per-player setting from eagleplayer.conf.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum PlayerSetting {
+pub(crate) enum PlayerSetting {
     /// `ignore_player_check`: run even if the player rejects the module.
     IgnorePlayerCheck,
     /// `broken_song_end` (or `no_ep_end_detect`): the player's song-end
@@ -106,12 +106,6 @@ impl Player {
     #[must_use]
     pub fn prefixes(&self) -> &[String] {
         &self.prefixes
-    }
-
-    /// Settings from eagleplayer.conf.
-    #[must_use]
-    pub fn settings(&self) -> &[PlayerSetting] {
-        &self.settings
     }
 
     fn has(&self, setting: &PlayerSetting) -> bool {
@@ -219,7 +213,7 @@ impl PlayerCatalog {
     /// Read eagleplayer.conf: one player per line, its name then
     /// whitespace-separated settings; `prefixes=a,b` lists its prefixes,
     /// `comment:` ends the line and `#` starts a comment line. Unknown
-    /// settings are kept as [`PlayerSetting::Other`], as UADE only warns.
+    /// settings are ignored, as UADE only warns.
     #[must_use]
     pub fn parse(conf: &str) -> Self {
         let players = conf
@@ -342,3 +336,6 @@ impl PlayerCatalog {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

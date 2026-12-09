@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
-use uade::{Machine, Song, Status, StereoFrame};
+use uade::{FRAMES_PER_SECOND, Song, Status, StereoFrame};
 
 use crate::resample::{Frame, Resampler};
 
@@ -41,7 +41,7 @@ pub(crate) fn play(song: Song, seconds: Option<f64>) -> Result<(), String> {
 
     let (blocks, queue) = sync_channel(QUEUED_BLOCKS);
     let rate = f64::from(config.sample_rate);
-    let limit = seconds.map(|seconds| (seconds * Machine::FRAMES_PER_SECOND) as usize);
+    let limit = seconds.map(|seconds| (seconds * FRAMES_PER_SECOND) as usize);
     std::thread::spawn(move || produce(song, limit, rate, &blocks));
 
     let finished = Arc::new(AtomicBool::new(false));
@@ -69,7 +69,7 @@ fn produce(
     rate: f64,
     blocks: &std::sync::mpsc::SyncSender<Vec<Frame>>,
 ) {
-    let mut resampler = Resampler::new(Machine::FRAMES_PER_SECOND, rate);
+    let mut resampler = Resampler::new(FRAMES_PER_SECOND, rate);
     let mut rendered = vec![StereoFrame::default(); BLOCK_FRAMES];
     let mut input: Vec<Frame> = Vec::with_capacity(BLOCK_FRAMES);
     let mut played = 0;

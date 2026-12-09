@@ -6,19 +6,15 @@
 //! interrupts in chip RAM, and the program starts a tone once the count is
 //! reached, so the tone's start time measures the interrupt rate.
 
-#[expect(
-    dead_code,
-    reason = "shared test helpers; each test binary uses a subset"
-)]
-mod common;
+use super::common;
+use super::started_machine;
 
+use crate::{LoadError, Machine, StereoFrame};
 use common::{
     Channel, Cia, CiaRegister, HANDLER_ADDRESS, LOUD, PROGRAM_ADDRESS, Program, SAMPLE_ADDRESS,
-    SQUARE_WAVE, Timer, cia, dma_startup_frames, register, start_looping_sample, started_machine,
-    status,
+    SQUARE_WAVE, Timer, cia, dma_startup_frames, register, start_looping_sample, status,
 };
 use proptest::prelude::*;
-use uade::{LoadError, Machine, StereoFrame};
 
 const COUNTER_ADDRESS: u32 = 0x3100;
 const LEVEL_3_VECTOR: u32 = 0x6C;

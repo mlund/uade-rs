@@ -5,17 +5,14 @@
 //! the reference real replayers were tuned on. Each test plays a tone only
 //! if the guest sees what UAE would show it.
 
-#[expect(
-    dead_code,
-    reason = "shared test helpers; each test binary uses a subset"
-)]
-mod common;
+use super::common;
+use super::started_machine;
 
+use crate::{LoadError, StereoFrame};
 use common::{
     Channel, Cia, CiaRegister, LOUD, PROGRAM_ADDRESS, Program, SAMPLE_ADDRESS, SQUARE_WAVE, Timer,
-    cia, start_looping_sample, started_machine,
+    cia, start_looping_sample,
 };
-use uade::{LoadError, StereoFrame};
 
 const COLOUR_CLOCKS_PER_VIDEO_FRAME: usize = 312 * 227;
 const COLOUR_CLOCKS_PER_OUTPUT_FRAME: usize = 80;

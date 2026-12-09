@@ -425,18 +425,6 @@ pub(crate) fn dma_startup_frames() -> usize {
     (2.0 * FRAMES_PER_LINE + 2.5).ceil() as usize
 }
 
-/// A machine with `loads` in chip RAM and the CPU started at `entry`.
-pub(crate) fn started_machine(
-    entry: u32,
-    loads: &[(u32, &[u8])],
-) -> Result<uade::Machine, uade::LoadError> {
-    let mut machine = uade::Machine::new();
-    for (address, bytes) in loads {
-        machine.load(*address, bytes)?;
-    }
-    machine.start(entry);
-    Ok(machine)
-}
 pub(crate) const SAMPLE_ADDRESS: u32 = 0x2000;
 
 /// Length of every test sample: one 8-byte loop.

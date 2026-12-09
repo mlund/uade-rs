@@ -3,20 +3,17 @@
 
 //! Behaviour of `Machine`, observed only through its public interface.
 
-#[expect(
-    dead_code,
-    reason = "shared test helpers; each test binary uses a subset"
-)]
-mod common;
+use super::common;
+use super::started_machine;
 
+use crate::{LoadError, Machine, StereoFrame};
 use common::{
     Channel, FRAMES_PER_LINE, HANDLER_ADDRESS, LOUD, POSITIVE_PULSE, PROGRAM_ADDRESS, Program,
     SAMPLE_ADDRESS, SQUARE_WAVE, dma_startup_frames, extremes, positive_peaks, register,
-    rising_edges, start_looping_sample, started_machine, status,
+    rising_edges, start_looping_sample, status,
 };
 use m68k::{AddressBus, CpuCore, CpuType};
 use proptest::prelude::*;
-use uade::{LoadError, Machine, StereoFrame};
 
 const SILENCE: StereoFrame = StereoFrame { left: 0, right: 0 };
 
