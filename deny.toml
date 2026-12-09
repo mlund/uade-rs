@@ -6,24 +6,25 @@ yanked = "deny"
 
 [licenses]
 allow = [
-  "GPL-2.0-or-later", "GPL-2.0",
+  "GPL-2.0-or-later", "GPL-2.0", "LGPL-2.1-or-later",
+  # UADE's players: mixed licences, listed in COPYING.uade.
+  "LicenseRef-UADE-players",
   "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception",
   "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib",
 ]
 confidence-threshold = 0.9
 unused-allowed-license = "allow"
 
+[[licenses.clarify]]
+crate = "uade"
+expression = "GPL-2.0-or-later AND LGPL-2.1-or-later AND LicenseRef-UADE-players"
+# The hash pins the text: re-run cargo deny after editing it for the new one.
+license-files = [{ path = "COPYING.uade", hash = 0xd87090bc }]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
-
-# Architecture: the library never depends on the command line or audio
-# output; only the CLI crate may.
-deny = [
-  { crate = "clap", wrappers = ["uade-cli"] },
-  { crate = "cpal", wrappers = ["uade-cli"] },
-]
 
 # The core must build for wasm32: m68k's JIT pulls in Cranelift, which
 # cannot target it.

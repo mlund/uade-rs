@@ -5,7 +5,7 @@
 
 use std::io::{self, Seek, SeekFrom, Write};
 
-use uade_core::StereoFrame;
+use uade::StereoFrame;
 
 const CHANNELS: u16 = 2;
 const BYTES_PER_SAMPLE: u16 = 2;

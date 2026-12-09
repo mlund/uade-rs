@@ -1,12 +1,8 @@
-This source distribution contains works with various licenses. Please read
-copyright notices of those works before reuse.
+UADE's players and eagleplayer.conf come from UADE
+(https://gitlab.com/uade-music-player/uade). They are under players/ and,
+with the `players` feature (the default), built into uade-rs. The players
+are licensed under various different licenses and have many different
+copyright holders. See inside the player binaries for details before reuse.
 
-All the code from the UAE (Unix Amiga Emulator) project is licensed
-under the GNU GPL. Read COPYING.GPL for details of the GNU GPL license.
-UAE people work is credited in doc/UAE-* files.
-
-Files under players/ directory are licensed with various different licenses
-and quite a many different copyright holders. See inside the player binaries
-for more details.
-
-Sound core in directory amigasrc/score/ is licensed under the GNU LGPL.
+UADE's score is licensed under the GNU LGPL (COPYING.LGPL). The rest of
+uade-rs is licensed under the GNU GPL, version 2 or later (COPYING.GPL).

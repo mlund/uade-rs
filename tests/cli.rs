@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! The `uade-rs` command, run as a user would. Most tests use a stand-in
-//! UADE directory; those gated on `bundled-players` use the real players.
+//! UADE directory; the rest use the real players.
+#![cfg(feature = "cli")]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -10,7 +11,7 @@ use std::process::{Command, Output};
 /// A fresh directory under the system's temporary one.
 fn scratch(name: &str) -> std::io::Result<PathBuf> {
     let directory =
-        std::env::temp_dir().join(format!("uade-cli-test-{}-{name}", std::process::id()));
+        std::env::temp_dir().join(format!("uade-rs-test-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&directory)?;
     Ok(directory)
 }
@@ -162,10 +163,9 @@ fn panning_out_of_range_is_refused() -> std::io::Result<()> {
 }
 
 /// The first second of the reference song, rendered with `options`.
-#[cfg(feature = "bundled-players")]
 fn render_reference(name: &str, options: &[&str]) -> std::io::Result<Vec<u8>> {
     let out = scratch(name)?.join("out.wav");
-    let song = Path::new(env!("CARGO_MANIFEST_DIR")).join("../songs/AHX.Cruisin");
+    let song = Path::new(env!("CARGO_MANIFEST_DIR")).join("songs/AHX.Cruisin");
     let output = Command::new(env!("CARGO_BIN_EXE_uade-rs"))
         .env_remove("UADE_DIR")
         .arg("render")
@@ -182,7 +182,6 @@ fn render_reference(name: &str, options: &[&str]) -> std::io::Result<Vec<u8>> {
 }
 
 // The flags reach the song: each choice sounds different.
-#[cfg(feature = "bundled-players")]
 #[test]
 fn filter_and_panning_flags_change_the_sound() -> std::io::Result<()> {
     let default = render_reference("default", &[])?;
@@ -197,11 +196,10 @@ fn filter_and_panning_flags_change_the_sound() -> std::io::Result<()> {
 
 // The command-line counterpart of UADE's smoke test: the reference song,
 // detected by content and played by the bundled player from its first note.
-#[cfg(feature = "bundled-players")]
 #[test]
 fn real_render_writes_the_ahx_song() -> std::io::Result<()> {
     let out = scratch("render")?.join("cruisin.wav");
-    let song = Path::new(env!("CARGO_MANIFEST_DIR")).join("../songs/AHX.Cruisin");
+    let song = Path::new(env!("CARGO_MANIFEST_DIR")).join("songs/AHX.Cruisin");
     let output = Command::new(env!("CARGO_BIN_EXE_uade-rs"))
         .env_remove("UADE_DIR")
         .arg("render")
@@ -224,11 +222,10 @@ fn real_render_writes_the_ahx_song() -> std::io::Result<()> {
 
 // uadestate.c plays a module detected as `custom` as the
 // player itself, with no module; there is no players/custom file to load.
-#[cfg(feature = "bundled-players")]
 #[test]
 fn custom_modules_are_their_own_player() -> std::io::Result<()> {
     let directory = scratch("custom")?;
-    let player = Path::new(env!("CARGO_MANIFEST_DIR")).join("../players/AbyssHighestExperience");
+    let player = Path::new(env!("CARGO_MANIFEST_DIR")).join("players/AbyssHighestExperience");
     let module = directory.join("cust.Selfplaying");
     std::fs::copy(player, &module)?;
     let out = directory.join("custom.wav");
@@ -243,4 +240,20 @@ fn custom_modules_are_their_own_player() -> std::io::Result<()> {
     let message = stderr(&output);
     assert!(!message.contains("player custom not found"), "{message}");
     std::fs::remove_dir_all(directory)
+}
+
+// The checkout has conf, players and score, as a UADE checkout does.
+#[test]
+fn this_checkout_serves_as_uade_dir() -> std::io::Result<()> {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let song = repository.join("songs/AHX.Cruisin");
+    let out = scratch("checkout-as-uade-dir")?.join("out.wav");
+    let song = song.to_string_lossy().into_owned();
+    let out_arg = out.to_string_lossy().into_owned();
+    let output = uade_rs(
+        repository,
+        &["render", &song, "-o", &out_arg, "--seconds", "1"],
+    )?;
+    assert!(output.status.success(), "{}", stderr(&output));
+    Ok(())
 }

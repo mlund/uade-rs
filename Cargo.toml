@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "xtask", "uade-cli"]
+members = [".", "xtask"]
 
 [workspace.package]
 edition = "2024"
@@ -8,18 +8,48 @@ rust-version = "1.93"
 license = "GPL-2.0-or-later"
 
 [package]
-name = "uade-core"
-version = "0.1.0"
+name = "uade"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
-# UADE's Amiga files are for the CLI and tests, not the library crate.
-exclude = ["/players", "/amigasrc", "/songs", "/eagleplayer.conf"]
+# GPL Rust code, LGPL score and players of mixed licences: see COPYING.uade.
+license-file = "COPYING.uade"
+description = "Play Amiga music with UADE's players: a pure-Rust UADE"
+repository = "https://github.com/mlund/uade-rs"
+include = [
+    "/build.rs",
+    "/src",
+    "/players",
+    "/eagleplayer.conf",
+    "/amigasrc/score/score",
+    "/amigasrc/score/score.s",
+    "/COPYING.GPL",
+    "/COPYING.LGPL",
+    "/COPYING.uade",
+    "/README.md",
+]
+
+[features]
+default = ["players"]
+# UADE's players, one static each in `players`.
+players = []
+# The uade-rs command, with the players built in.
+cli = ["players", "dep:clap", "dep:cpal"]
+
+[[bin]]
+name = "uade-rs"
+required-features = ["cli"]
+
+[[example]]
+name = "one_player"
+required-features = ["players"]
 
 [dependencies]
 emu198x-commodore-paula-8364 = { version = "0.7.1", default-features = false }
 emu198x-mos-cia-8520 = { version = "0.1.1", default-features = false }
 m68k = { version = "0.18.4", default-features = false }
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"], optional = true }
+cpal = { version = "0.18.2", default-features = false, optional = true }
 
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }

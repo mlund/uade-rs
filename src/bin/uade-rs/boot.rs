@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use uade_core::{Filter, Panning, PlayerCatalog, Song, SongFiles};
+use uade::{Filter, Panning, Song, SongFiles};
 
 use crate::companions::{DiskCompanions, amiga_path};
 use crate::files::{UadeFile, UadeFiles};
@@ -32,17 +32,10 @@ pub(crate) struct Booted {
 /// eagleplayer.conf's name for modules that carry their own player.
 const CUSTOM: &str = "custom";
 
-pub(crate) fn player_catalog(files: &UadeFiles) -> Result<PlayerCatalog, String> {
-    let conf = files
-        .read(UadeFile::PlayerConf)
-        .ok_or("eagleplayer.conf not found")?;
-    Ok(PlayerCatalog::parse(&String::from_utf8_lossy(&conf)))
-}
-
 pub(crate) fn boot(files: &UadeFiles, request: &Request<'_>) -> Result<Booted, String> {
     let shown = request.module.display();
     let module = std::fs::read(request.module).map_err(|error| format!("{shown}: {error}"))?;
-    let catalog = player_catalog(files)?;
+    let catalog = files.catalog()?;
     let name = amiga_path(request.module);
     let module_directory = request
         .module
@@ -54,7 +47,7 @@ pub(crate) fn boot(files: &UadeFiles, request: &Request<'_>) -> Result<Booted, S
         // A player eagleplayer.conf does not list still plays, with defaults.
         Some(chosen) => match catalog.player(chosen) {
             Some(player) => (player.name().to_owned(), player.song_options()),
-            None => (chosen.to_owned(), uade_core::SongOptions::default()),
+            None => (chosen.to_owned(), uade::SongOptions::default()),
         },
         None => {
             let detection = catalog

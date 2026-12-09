@@ -15,7 +15,7 @@ use common::{
     Channel, Cia, CiaRegister, LOUD, PROGRAM_ADDRESS, Program, SAMPLE_ADDRESS, SQUARE_WAVE, Timer,
     cia, start_looping_sample, started_machine,
 };
-use uade_core::{LoadError, StereoFrame};
+use uade::{LoadError, StereoFrame};
 
 const COLOUR_CLOCKS_PER_VIDEO_FRAME: usize = 312 * 227;
 const COLOUR_CLOCKS_PER_OUTPUT_FRAME: usize = 80;

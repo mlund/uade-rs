@@ -429,8 +429,8 @@ pub(crate) fn dma_startup_frames() -> usize {
 pub(crate) fn started_machine(
     entry: u32,
     loads: &[(u32, &[u8])],
-) -> Result<uade_core::Machine, uade_core::LoadError> {
-    let mut machine = uade_core::Machine::new();
+) -> Result<uade::Machine, uade::LoadError> {
+    let mut machine = uade::Machine::new();
     for (address, bytes) in loads {
         machine.load(*address, bytes)?;
     }
@@ -497,8 +497,8 @@ pub(crate) fn positive_peaks(samples: &[i16]) -> Vec<i16> {
         .collect()
 }
 
-/// Reads `path` relative to the crate root. Paths follow the C tree:
-/// score, players, eagleplayer.conf and the reference song.
+/// Reads `path` relative to the crate root, e.g. the reference song or a
+/// player.
 pub(crate) fn uade_file(path: &str) -> std::io::Result<Vec<u8>> {
     std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
 }

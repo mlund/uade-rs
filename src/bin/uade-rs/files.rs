@@ -2,23 +2,22 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Where UADE's own files come from: score, eagleplayer.conf, the players
-//! and the data files they read (`ENV:`, `S:`). Built into the binary with
-//! the `bundled-players` feature (the default) from this repository's copy,
-//! or read from a UADE installation or checkout.
+//! and the data files they read (`ENV:`, `S:`). Built into the binary, or
+//! read from a UADE installation or checkout.
 
 use std::path::{Component, Path, PathBuf};
+
+use uade::{CompanionPath, PlayerCatalog};
 
 /// One of UADE's files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UadeFile<'a> {
     /// The 68k program that boots a player.
     Score,
-    /// The player list.
-    PlayerConf,
     /// A player, by its eagleplayer.conf name.
     Player(&'a str),
-    /// A file under `players/`, e.g. `ENV/EaglePlayer/ahx`; any case.
-    PlayerData(&'a str),
+    /// An `ENV:` or `S:` file a player reads; other paths are not UADE's.
+    PlayerData(CompanionPath<'a>),
 }
 
 /// Standard install locations, tried after `--uade-dir`, `$UADE_DIR` and the bundled files.
@@ -29,13 +28,13 @@ const STANDARD_DIRECTORIES: [&str; 3] = [
 ];
 
 /// Where a score was put: installed next to the conf, or built in a
-/// checkout (this repository's layout too).
+/// checkout.
 const SCORE_PATHS: [&str; 2] = ["score", "amigasrc/score/score"];
 
 /// One place UADE's files can come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Source {
-    /// The repository's copy, built into the binary.
+    /// The score and players built into the binary.
     Bundled,
     /// A UADE installation or checkout.
     Directory(PathBuf),
@@ -54,20 +53,18 @@ impl UadeFiles {
         let named = explicit
             .map(Path::to_path_buf)
             .or_else(|| std::env::var_os("UADE_DIR").map(PathBuf::from));
+        let named = named.map(Source::Directory).or(Some(Source::Bundled));
         let installed = || {
             STANDARD_DIRECTORIES
                 .iter()
                 .map(PathBuf::from)
                 .find(|directory| directory.join("eagleplayer.conf").is_file())
+                .map(Source::Directory)
         };
-        let source = named
-            .map(Source::Directory)
-            .or_else(|| (!bundled::FILES.is_empty()).then_some(Source::Bundled))
-            .or_else(|| installed().map(Source::Directory))
-            .ok_or(
-                "UADE's players not found: pass --uade-dir or set UADE_DIR to a UADE \
-                 installation or checkout",
-            )?;
+        let source = named.or_else(installed).ok_or(
+            "UADE's players not found: pass --uade-dir or set UADE_DIR to a UADE \
+             installation or checkout",
+        )?;
         Ok(Self { source })
     }
 
@@ -75,14 +72,46 @@ impl UadeFiles {
     pub(crate) fn read(&self, file: UadeFile<'_>) -> Option<Vec<u8>> {
         match &self.source {
             Source::Bundled => bundled::read(file),
-            Source::Directory(root) => read_from_directory(root, file),
+            Source::Directory(root) => match directory_path(root, file) {
+                Some(path) => std::fs::read(path).ok(),
+                // The core speaks its own score's protocol, so a directory
+                // without one borrows it.
+                None if file == UadeFile::Score => Some(uade::SCORE.to_vec()),
+                None => None,
+            },
+        }
+    }
+
+    /// Whether the file exists, without reading it.
+    pub(crate) fn exists(&self, file: UadeFile<'_>) -> bool {
+        match &self.source {
+            Source::Bundled => bundled::exists(file),
+            Source::Directory(root) => {
+                file == UadeFile::Score || directory_path(root, file).is_some()
+            }
+        }
+    }
+
+    /// The players eagleplayer.conf lists.
+    pub(crate) fn catalog(&self) -> Result<PlayerCatalog, String> {
+        match &self.source {
+            Source::Bundled => Ok(uade::players::Players::all().catalog()),
+            Source::Directory(root) => {
+                let conf = find_ignoring_case(&root.join("eagleplayer.conf"))
+                    .and_then(|path| std::fs::read(path).ok())
+                    .ok_or("eagleplayer.conf not found")?;
+                Ok(PlayerCatalog::parse(&String::from_utf8_lossy(&conf)))
+            }
         }
     }
 
     /// Names of the players there are files for.
     pub(crate) fn player_names(&self) -> Vec<String> {
-        let mut names = match &self.source {
-            Source::Bundled => bundled::player_names(),
+        let mut names: Vec<String> = match &self.source {
+            Source::Bundled => uade::players::Players::all()
+                .iter()
+                .map(|player| player.name().to_owned())
+                .collect(),
             Source::Directory(root) => std::fs::read_dir(root.join("players"))
                 .into_iter()
                 .flatten()
@@ -96,24 +125,23 @@ impl UadeFiles {
     }
 }
 
-/// The file's path in a UADE installation, players' files below `players/`.
-fn layout_path(file: UadeFile<'_>) -> String {
+/// Where the file lies in a UADE installation or checkout.
+fn directory_path(root: &Path, file: UadeFile<'_>) -> Option<PathBuf> {
+    let players = root.join("players");
     match file {
-        UadeFile::Score => SCORE_PATHS[0].to_owned(),
-        UadeFile::PlayerConf => "eagleplayer.conf".to_owned(),
-        UadeFile::Player(name) | UadeFile::PlayerData(name) => format!("players/{name}"),
-    }
-}
-
-fn read_from_directory(root: &Path, file: UadeFile<'_>) -> Option<Vec<u8>> {
-    let path = match file {
         UadeFile::Score => SCORE_PATHS
             .into_iter()
             .map(|candidate| root.join(candidate))
-            .find(|path| path.is_file())?,
-        _ => find_ignoring_case(&root.join(layout_path(file)))?,
-    };
-    std::fs::read(path).ok()
+            .find(|path| path.is_file()),
+        UadeFile::Player(name) => find_ignoring_case(&players.join(name)),
+        UadeFile::PlayerData(CompanionPath::Environment(path)) => {
+            find_ignoring_case(&players.join("ENV").join(path))
+        }
+        UadeFile::PlayerData(CompanionPath::Startup(path)) => {
+            find_ignoring_case(&players.join("S").join(path))
+        }
+        UadeFile::PlayerData(_) => None,
+    }
 }
 
 /// `path`, any part missing as spelt matched without regard to case, as
@@ -141,31 +169,29 @@ pub(crate) fn find_ignoring_case(path: &Path) -> Option<PathBuf> {
         })
 }
 
-/// The repository's copy of UADE's files, keyed by their path in an
-/// installation; empty without the `bundled-players` feature.
+/// The score and players built in.
 mod bundled {
-    use super::{UadeFile, layout_path};
+    use uade::CompanionFiles;
+    use uade::players::Players;
 
-    #[cfg(feature = "bundled-players")]
-    include!(concat!(env!("OUT_DIR"), "/bundled.rs"));
-    #[cfg(not(feature = "bundled-players"))]
-    pub(super) const FILES: &[(&str, &[u8])] = &[];
+    use super::UadeFile;
 
     pub(super) fn read(file: UadeFile<'_>) -> Option<Vec<u8>> {
-        let key = layout_path(file);
-        FILES
-            .iter()
-            .find(|(path, _)| path.eq_ignore_ascii_case(&key))
-            .map(|(_, bytes)| bytes.to_vec())
+        match file {
+            UadeFile::Score => Some(uade::SCORE.to_vec()),
+            UadeFile::Player(name) => Players::all()
+                .get(name)
+                .map(|player| player.bytes().to_vec()),
+            UadeFile::PlayerData(path) => Players::all().load(path),
+        }
     }
 
-    pub(super) fn player_names() -> Vec<String> {
-        FILES
-            .iter()
-            .filter_map(|(path, _)| path.strip_prefix("players/"))
-            .filter(|name| !name.contains('/'))
-            .map(str::to_owned)
-            .collect()
+    pub(super) fn exists(file: UadeFile<'_>) -> bool {
+        match file {
+            UadeFile::Score => true,
+            UadeFile::Player(name) => Players::all().get(name).is_some(),
+            UadeFile::PlayerData(path) => Players::all().exists(path),
+        }
     }
 }
 
@@ -176,7 +202,7 @@ mod tests {
     /// A fresh directory under the system's temporary one.
     fn scratch(name: &str) -> std::io::Result<PathBuf> {
         let directory =
-            std::env::temp_dir().join(format!("uade-cli-files-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("uade-rs-files-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&directory)?;
         Ok(directory)
     }
@@ -192,7 +218,7 @@ mod tests {
         assert_eq!(contents, Some(b"waves".to_vec()));
         assert_eq!(find_ignoring_case(&root.join("env/missing")), None);
         // Relative paths start from the working directory (the crate's).
-        assert!(find_ignoring_case(Path::new("SRC/Main.rs")).is_some());
+        assert!(find_ignoring_case(Path::new("SRC/Lib.rs")).is_some());
         std::fs::remove_dir_all(root)
     }
 

@@ -37,13 +37,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - run: cargo build --release --locked -p uade-cli --target ${{ matrix.target }}
+      - run: cargo build --release --locked --features cli --bin uade-rs --target ${{ matrix.target }}
       - name: Package
         shell: bash
         run: |
           name="uade-rs-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir "$name"
-          # Bundled players carry their own licences.
           cp README.md COPYING.* "$name"/
           if [[ "${{ matrix.target }}" == *windows* ]]; then
             cp "target/${{ matrix.target }}/release/uade-rs.exe" "$name"/

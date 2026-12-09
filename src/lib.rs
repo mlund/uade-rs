@@ -9,6 +9,10 @@
 //! [`Machine`] is the bare machine underneath, for raw programs. The CPU
 //! core and Paula emulation are implementation details and never appear
 //! here.
+//!
+//! [`SCORE`] is built in. UADE's players are in [`players`], with the
+//! `players` feature (the default), or in any UADE installation. The `cli`
+//! feature builds the `uade-rs` command.
 
 #![deny(missing_docs)]
 
@@ -18,6 +22,8 @@ mod channels;
 mod detect;
 mod info;
 mod output;
+#[cfg(feature = "players")]
+pub mod players;
 mod song;
 
 pub use channels::{ChannelFrame, ChannelState};
@@ -32,6 +38,10 @@ pub use song::{
     BootError, CompanionFiles, CompanionPath, EndReason, Rendered, Song, SongFiles, SongInfo,
     SongOptions, Status, SubsongRange,
 };
+
+/// UADE's score, the 68k program that boots a player and relays between it
+/// and the host, for [`SongFiles::score`]. Licensed under the GNU LGPL.
+pub const SCORE: &[u8] = include_bytes!("../amigasrc/score/score");
 
 /// PAL colour clock: Paula's and Agnus's time base.
 const PAL_COLOUR_CLOCK_HZ: f64 = 3_546_895.0;

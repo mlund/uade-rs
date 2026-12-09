@@ -21,7 +21,7 @@ use common::{
     Channel, LOUD, Program, SAMPLE_ADDRESS, SQUARE_WAVE, start_looping_sample, uade_file,
 };
 use proptest::prelude::*;
-use uade_core::{
+use uade::{
     BootError, ChannelFrame, ChannelState, CompanionFiles, EndReason, Filter, Panning, Song,
     SongFiles, SongInfo, SongOptions, Status, StereoFrame, SubsongRange,
 };
@@ -850,12 +850,11 @@ proptest! {
 #[test]
 fn real_score_plays_ahx_song() -> Result<(), Box<dyn std::error::Error>> {
     const FRAMES_PER_SECOND: usize = 44_336;
-    let score = uade_file("amigasrc/score/score")?;
     let player = uade_file("players/AbyssHighestExperience")?;
     let module = uade_file("songs/AHX.Cruisin")?;
     let mut song = Song::boot(
         SongFiles {
-            score: &score,
+            score: uade::SCORE,
             player: &player,
             module: Some(&module),
             name: "AHX.Cruisin",

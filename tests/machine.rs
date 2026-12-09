@@ -16,7 +16,7 @@ use common::{
 };
 use m68k::{AddressBus, CpuCore, CpuType};
 use proptest::prelude::*;
-use uade_core::{LoadError, Machine, StereoFrame};
+use uade::{LoadError, Machine, StereoFrame};
 
 const SILENCE: StereoFrame = StereoFrame { left: 0, right: 0 };
 

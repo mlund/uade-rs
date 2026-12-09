@@ -11,9 +11,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-/// Feature sets to build and test across the workspace. The CLI without
-/// its default features is checked on its own below.
-const FEATURE_SETS: &[&[&str]] = &[&[]];
+/// Feature sets to build and test across the workspace: everything, CLI
+/// included. The library alone is linted on its own below.
+const FEATURE_SETS: &[&[&str]] = &[&["--all-features"]];
 
 /// Branch that `mutants` diffs against when none is given.
 const DEFAULT_BASE: &str = "master";
@@ -103,17 +103,16 @@ fn verify(semver: bool) -> bool {
     );
     checks.push(Check::new(
         format!("check {WASM_TARGET}"),
-        &["check", "--package", "uade-core", "--target", WASM_TARGET],
+        &["check", "--package", "uade", "--target", WASM_TARGET],
     ));
 
     let mut skipped = Vec::new();
-    // Without the audio backend, e.g. where there is no ALSA.
+    // The library without players, as a host that brings its own builds it.
     checks.push(Check::new(
-        "clippy uade-cli no playback",
+        "clippy no default features",
         &[
             "clippy",
-            "--package",
-            "uade-cli",
+            "--workspace",
             "--all-targets",
             "--no-default-features",
             "--",

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
-use uade_core::{Machine, Song, Status, StereoFrame};
+use uade::{Machine, Song, Status, StereoFrame};
 
 use crate::resample::{Frame, Resampler};
 

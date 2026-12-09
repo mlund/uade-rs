@@ -1,15 +1,12 @@
 // This file is part of uade-rs.
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! `uade-rs`: play Amiga music with UADE's eagleplayers, emulated by
-//! `uade-core`.
+//! `uade-rs`: play Amiga music with UADE's eagleplayers.
 
 mod boot;
 mod companions;
 mod files;
-#[cfg(feature = "playback")]
 mod play;
-#[cfg(feature = "playback")]
 mod resample;
 mod wav;
 
@@ -17,9 +14,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use uade_core::{Filter, Machine, ModuleInfo, Panning, PlayerCatalog, Status, StereoFrame};
+use uade::{Filter, Machine, ModuleInfo, Panning, PlayerCatalog, Status, StereoFrame};
 
-use crate::boot::{Request, boot, player_catalog};
+use crate::boot::{Request, boot};
 use crate::companions::{DiskCompanions, amiga_path};
 use crate::files::UadeFiles;
 
@@ -41,7 +38,6 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Play a module through the sound card.
-    #[cfg(feature = "playback")]
     Play {
         #[command(flatten)]
         song: SongArgs,
@@ -155,7 +151,6 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), String> {
     let files = UadeFiles::locate(cli.uade_dir.as_deref())?;
     match cli.command {
-        #[cfg(feature = "playback")]
         Command::Play { song, seconds } => {
             let booted = boot(&files, &song.request())?;
             eprintln!("{}: {}", song.module.display(), booted.player);
@@ -207,7 +202,7 @@ fn render(
 }
 
 fn detect(files: &UadeFiles, modules: &[PathBuf]) -> Result<(), String> {
-    let catalog = player_catalog(files)?;
+    let catalog = files.catalog()?;
     let mut all_found = true;
     for path in modules {
         let found = std::fs::read(path)
@@ -247,7 +242,8 @@ fn info(files: &UadeFiles, path: &Path) -> Result<(), String> {
     let module = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
     // The module's own text needs no players, so a missing catalog only
     // costs the player line.
-    let player = player_catalog(files)
+    let player = files
+        .catalog()
         .and_then(|catalog| player_for(&catalog, files, path, &module))
         .unwrap_or_else(|why| format!("none ({why})"));
     line("player", player);

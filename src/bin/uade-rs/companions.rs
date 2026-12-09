@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use uade_core::{CompanionFiles, CompanionPath};
+use uade::{CompanionFiles, CompanionPath};
 
 use crate::files::{UadeFile, UadeFiles, find_ignoring_case};
 
@@ -55,11 +55,8 @@ impl DiskCompanions {
 impl CompanionFiles for DiskCompanions {
     fn load(&mut self, path: CompanionPath<'_>) -> Option<Vec<u8>> {
         match path {
-            CompanionPath::Environment(path) => self
-                .files
-                .read(UadeFile::PlayerData(&format!("ENV/{path}"))),
-            CompanionPath::Startup(path) => {
-                self.files.read(UadeFile::PlayerData(&format!("S/{path}")))
+            CompanionPath::Environment(_) | CompanionPath::Startup(_) => {
+                self.files.read(UadeFile::PlayerData(path))
             }
             _ => std::fs::read(self.on_disk(path)?).ok(),
         }
@@ -67,7 +64,9 @@ impl CompanionFiles for DiskCompanions {
 
     fn exists(&mut self, path: CompanionPath<'_>) -> bool {
         match path {
-            CompanionPath::Environment(_) | CompanionPath::Startup(_) => self.load(path).is_some(),
+            CompanionPath::Environment(_) | CompanionPath::Startup(_) => {
+                self.files.exists(UadeFile::PlayerData(path))
+            }
             _ => self.on_disk(path).is_some(),
         }
     }

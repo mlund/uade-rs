@@ -18,7 +18,7 @@ use common::{
     status,
 };
 use proptest::prelude::*;
-use uade_core::{LoadError, Machine, StereoFrame};
+use uade::{LoadError, Machine, StereoFrame};
 
 const COUNTER_ADDRESS: u32 = 0x3100;
 const LEVEL_3_VECTOR: u32 = 0x6C;

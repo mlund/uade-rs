@@ -5,7 +5,7 @@
 //! with the deliberate differences its docs list.
 
 use proptest::prelude::*;
-use uade_core::{ModuleInfo, Sample, SampleDetails};
+use uade::{ModuleInfo, Sample, SampleDetails};
 
 /// A zero file of `length` bytes with `pieces` written in.
 fn file_of(length: usize, pieces: &[(usize, &[u8])]) -> Vec<u8> {

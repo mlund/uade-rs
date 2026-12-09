@@ -13,7 +13,7 @@ mod common;
 use common::uade_file;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
-use uade_core::{
+use uade::{
     CompanionFiles, CompanionPath, DetectedBy, Filter, NotDetected, Panning, PlayerCatalog,
     PlayerSetting,
 };

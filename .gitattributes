@@ -1,6 +1,7 @@
-# UADE's files are built into the binary byte for byte; never convert line
-# endings on checkout (Windows).
+# UADE's files are built in byte for byte; never convert line endings on
+# checkout (Windows). deny.toml pins COPYING.uade's hash.
 /players/** -text
+/eagleplayer.conf -text
+/COPYING.uade -text
 /amigasrc/** -text
 /songs/** -text
-/eagleplayer.conf -text
