@@ -1,3 +1,6 @@
 /target
 mutants.out/
 mutants.out.old/
+
+# Built by `cargo xtask web`.
+/web/www/pkg

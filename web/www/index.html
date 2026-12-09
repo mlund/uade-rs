@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>uade-rs in the browser</title>
+<style>
+  :root { color-scheme: light dark; --accent: #2f6fdb; --muted: #888; }
+  body { font: 15px/1.45 system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.4rem; margin-bottom: .2rem; }
+  .lead { color: var(--muted); margin-top: 0; }
+  .open { display: flex; flex-wrap: wrap; gap: .6rem 1.2rem; align-items: center;
+          padding: 1rem; border: 2px dashed color-mix(in srgb, var(--muted) 50%, transparent); border-radius: 8px; }
+  .open form { display: flex; gap: .4rem; flex: 1; min-width: 18rem; }
+  .open input[type=url] { flex: 1; }
+  #status { margin: .8rem 0; color: var(--muted); }
+  #status.error { color: #d33; }
+  #now { padding: .8rem 1rem; border-radius: 8px; background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  #now h2 { font-size: 1.1rem; margin: 0; }
+  #meta, #subsong { color: var(--muted); font-size: .9em; }
+  #now .controls { display: flex; gap: .4rem; align-items: center; margin-top: .4rem; }
+  #time { font-variant-numeric: tabular-nums; margin-left: auto; }
+  ul { list-style: none; padding: 0; }
+  li { display: flex; gap: .6rem; align-items: center; padding: .15rem 0; }
+  li button { width: 2rem; }
+  li .name { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+  li .player { color: var(--muted); font-size: .85em; margin-left: auto; white-space: nowrap; }
+  li.playing .name { color: var(--accent); font-weight: 600; }
+  li.other .name { color: var(--muted); }
+  li.failed .name { text-decoration: line-through; }
+  footer { margin-top: 2rem; color: var(--muted); font-size: .85em; }
+</style>
+</head>
+<body>
+<h1>uade-rs in the browser</h1>
+<p class="lead">Amiga music played by UADE's eagleplayers on an emulated Amiga, in pure Rust compiled to WebAssembly.</p>
+
+<div class="open">
+  <label>Open file <input id="file" type="file"></label>
+  <form id="fetch"><input id="url" type="url" placeholder="or a URL to an .lha or module"><button>Fetch</button></form>
+  <span class="lead">…or drop a file anywhere.</span>
+</div>
+<p id="status">Loading…</p>
+
+<section id="now" hidden>
+  <h2 id="title"></h2>
+  <div id="meta"></div>
+  <div class="controls">
+    <button id="stop" title="Stop">■</button>
+    <button id="prev" title="Previous subsong">◀</button>
+    <button id="next" title="Next subsong">▶</button>
+    <span id="subsong"></span>
+    <span id="time">0:00</span>
+  </div>
+</section>
+
+<label><input id="all" type="checkbox"> Show all files</label>
+<ul id="songs"></ul>
+
+<footer>
+  <a href="https://github.com/mlund/uade-rs">uade-rs</a> is GPL; UADE's players have many authors and licences (see COPYING.uade).
+</footer>
+<script type="module" src="main.js"></script>
+</body>
+</html>

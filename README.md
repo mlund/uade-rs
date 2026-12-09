@@ -61,7 +61,24 @@ uade = "0.3"
 
 The `players` feature (the default) builds in UADE's players, one item each
 in `uade::players`, so a host links only the players it uses. A host that
-loads players from elsewhere sets `default-features = false`.
+loads players from elsewhere sets `default-features = false`. The `lha`
+feature unpacks Amiga LHA archives in memory.
+
+## In the browser
+
+`web/` wraps the library for WebAssembly: open an `.lha` archive or a
+module, list the files a player takes, and play them through Web Audio.
+The emulator runs in a Web Worker, so booting a player never stalls the
+page. To try the demo (needs `wasm-bindgen-cli` at the version pinned in
+`web/Cargo.toml`):
+
+```sh
+cargo xtask web
+python3 -m http.server -d web/www
+```
+
+Then open http://localhost:8000, and pick or drop a file. `?url=…` opens an
+archive from a server that allows it (same origin, or CORS).
 
 ## Compared with C UADE
 

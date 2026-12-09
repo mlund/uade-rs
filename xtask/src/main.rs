@@ -21,16 +21,21 @@ const DEFAULT_BASE: &str = "master";
 /// The emulator core must also build for the browser.
 const WASM_TARGET: &str = "wasm32-unknown-unknown";
 
+/// The browser demo's files; `web` puts the wasm module under `pkg/`.
+const WEB_ROOT: &str = "web/www";
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("verify") => verify(args.iter().any(|a| a == "--semver")),
         Some("mutants") => mutants(args.get(1).map_or(DEFAULT_BASE, String::as_str)),
+        Some("web") => web(),
         _ => {
             eprintln!(
                 "usage:\n  \
                  cargo xtask verify [--semver]   fmt, clippy, tests, docs, wasm, deny (+ semver-checks)\n  \
-                 cargo xtask mutants [BASE]      mutation-test code changed since BASE (default: {DEFAULT_BASE})"
+                 cargo xtask mutants [BASE]      mutation-test code changed since BASE (default: {DEFAULT_BASE})\n  \
+                 cargo xtask web                 build the browser demo into {WEB_ROOT}"
             );
             return ExitCode::from(2);
         }
@@ -104,6 +109,19 @@ fn verify(semver: bool) -> bool {
     checks.push(Check::new(
         format!("check {WASM_TARGET}"),
         &["check", "--package", "uade", "--target", WASM_TARGET],
+    ));
+    checks.push(Check::new(
+        format!("clippy uade-web {WASM_TARGET}"),
+        &[
+            "clippy",
+            "--package",
+            "uade-web",
+            "--target",
+            WASM_TARGET,
+            "--",
+            "-D",
+            "warnings",
+        ],
     ));
 
     let mut skipped = Vec::new();
@@ -195,6 +213,41 @@ fn mutants(base: &str) -> bool {
     }
     let path = path.to_string_lossy().into_owned();
     run(&Check::new("mutants", &["mutants", "--in-diff", &path]))
+}
+
+/// Build the wasm module and its JavaScript glue for the demo page.
+fn web() -> bool {
+    let built = run(&Check::new(
+        "build uade-web",
+        &[
+            "build",
+            "--package",
+            "uade-web",
+            "--target",
+            WASM_TARGET,
+            "--release",
+        ],
+    ));
+    if !built {
+        return false;
+    }
+    let module = format!("target/{WASM_TARGET}/release/uade_web.wasm");
+    let out_dir = format!("{WEB_ROOT}/pkg");
+    // The CLI must be the version web/Cargo.toml pins.
+    let bound = Command::new("wasm-bindgen")
+        .args(["--target", "web", "--out-dir", &out_dir, &module])
+        .status();
+    match bound {
+        Ok(status) if status.success() => {
+            eprintln!("serve it: python3 -m http.server -d {WEB_ROOT}");
+            true
+        }
+        Ok(_) => false,
+        Err(e) => {
+            eprintln!("wasm-bindgen did not start ({e}): cargo install wasm-bindgen-cli");
+            false
+        }
+    }
 }
 
 fn run(check: &Check) -> bool {

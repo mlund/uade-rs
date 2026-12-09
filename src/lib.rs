@@ -10,8 +10,9 @@
 //! implementation details and never appear here.
 //!
 //! [`SCORE`] is built in. UADE's players are in [`players`], with the
-//! `players` feature (the default), or in any UADE installation. The `cli`
-//! feature builds the `uade-rs` command.
+//! `players` feature (the default), or in any UADE installation. The `lha`
+//! feature unpacks Amiga archives in memory; `cli` builds the `uade-rs`
+//! command.
 
 #![deny(missing_docs)]
 
@@ -20,6 +21,8 @@ mod bytes;
 mod channels;
 mod detect;
 mod info;
+#[cfg(feature = "lha")]
+pub mod lha;
 mod output;
 #[cfg(feature = "players")]
 pub mod players;

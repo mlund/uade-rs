@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "xtask"]
+members = [".", "web", "xtask"]
 
 [workspace.package]
 edition = "2024"
@@ -33,13 +33,14 @@ include = [
 default = ["players"]
 # UADE's players, one static each in `players`.
 players = []
+# Unpacking LHA archives in memory.
+lha = ["dep:delharc"]
 # The uade-rs command, with the players built in and the UnExoticA browser.
 cli = [
     "players",
+    "lha",
     "dep:clap",
     "dep:cpal",
-
-    "dep:delharc",
     "dep:dirs",
     "dep:ratatui",
     "dep:rustix",

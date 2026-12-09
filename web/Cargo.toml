@@ -1,0 +1,22 @@
+[package]
+name = "uade-web"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "uade-rs in the browser: unpack, pick and play Amiga music"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+uade = { path = "..", default-features = false, features = ["players", "lha"] }
+# Pinned: the wasm-bindgen CLI that builds the demo must match exactly.
+wasm-bindgen = { version = "=0.2.120", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+delharc = { version = "0.8.0", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true
