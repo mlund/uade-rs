@@ -460,8 +460,9 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "emu198x-commodore-paula-8364"
-version = "0.7.1"
-source = "git+https://github.com/mlund/commodore-paula-8364?rev=6ce2d967fcf93222a34b9e9d3daf4ceaea96c01a#6ce2d967fcf93222a34b9e9d3daf4ceaea96c01a"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f527ca5c6c3250344fba63fc90fd8c493f8eb887ac6db6dfd02a903e4c114667"
 dependencies = [
  "serde",
 ]
