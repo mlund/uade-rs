@@ -122,7 +122,7 @@ impl Archive {
     pub fn songs(&self) -> Vec<SongEntry> {
         self.files
             .iter()
-            .filter(|file| !is_icon(&file.name))
+            .filter(|file| !never_a_song(&file.name))
             .filter_map(|file| {
                 let mut companions = self.companions(&file.name);
                 let detection = self
@@ -267,13 +267,15 @@ impl CompanionFiles for ArchiveCompanions {
     }
 }
 
-/// A Workbench icon: never music, but `AHX.song.info` matches a player's
-/// name prefix.
-fn is_icon(name: &str) -> bool {
-    name.len() > ".info".len()
-        && name
-            .get(name.len() - ".info".len()..)
-            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".info"))
+/// Files whose name matches a player's prefix but that never play:
+/// Workbench icons (`AHX.song.info`) and sample files (`hipc.samp`).
+fn never_a_song(name: &str) -> bool {
+    [".info", ".samp"].iter().any(|suffix| {
+        name.len() > suffix.len()
+            && name
+                .get(name.len() - suffix.len()..)
+                .is_some_and(|end| end.eq_ignore_ascii_case(suffix))
+    })
 }
 
 /// LHA headers carry the method, e.g. `-lh5-`, from their third byte.

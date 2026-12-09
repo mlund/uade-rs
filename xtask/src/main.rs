@@ -233,9 +233,10 @@ fn web() -> bool {
     }
     let module = format!("target/{WASM_TARGET}/release/uade_web.wasm");
     let out_dir = format!("{WEB_ROOT}/pkg");
-    // The CLI must be the version web/Cargo.toml pins.
+    // The CLI must be the version web/Cargo.toml pins. no-modules, as the
+    // worker is a classic script: the userscript starts it from a blob.
     let bound = Command::new("wasm-bindgen")
-        .args(["--target", "web", "--out-dir", &out_dir, &module])
+        .args(["--target", "no-modules", "--out-dir", &out_dir, &module])
         .status();
     match bound {
         Ok(status) if status.success() => {

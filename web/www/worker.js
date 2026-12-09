@@ -3,8 +3,12 @@
 
 // Runs the emulator off the main thread: booting a player can take seconds,
 // and neither the page nor the audio thread may stall for it.
+//
+// A classic script, so a page that may not load workers from our origin
+// (the UnExoticA userscript) can prepend wasm-bindgen's no-modules glue and
+// start it from a blob. The first message, `init`, brings the wasm.
 
-import init, { WebArchive, framesPerSecond } from './pkg/uade_web.js';
+if (typeof wasm_bindgen === 'undefined') importScripts('pkg/uade_web.js');
 
 const CHUNK_FRAMES = 4096;
 // Chunks queued in the worklet: ~370 ms, enough to ride out a busy page.
@@ -18,12 +22,18 @@ let generation = 0;
 let queued = 0;
 let played = 0;
 let ended = false;
+let started = null;
 
-await init();
-postMessage({ type: 'ready', rate: framesPerSecond() });
-
-onmessage = ({ data }) => {
+onmessage = async ({ data }) => {
   try {
+    if (data.type === 'init') {
+      started = wasm_bindgen({ module_or_path: data.wasm });
+      await started;
+      postMessage({ type: 'ready', rate: wasm_bindgen.framesPerSecond() });
+      return;
+    }
+    // Messages before `init` finishes wait, in order.
+    await started;
     handle(data);
   } catch (error) {
     postMessage({ type: 'error', message: String(error.message ?? error), path: data.path });
@@ -39,8 +49,8 @@ function handle(message) {
     case 'open':
       stop();
       archive?.free();
-      archive = new WebArchive(new Uint8Array(message.bytes), message.name);
-      postMessage({ type: 'opened', files: archive.files(), songs: triples(archive.songs()) });
+      archive = new wasm_bindgen.WebArchive(new Uint8Array(message.bytes), message.name);
+      postMessage({ type: 'opened', name: message.name, files: archive.files(), songs: triples(archive.songs()) });
       break;
     case 'play':
       play(message.path, message.subsong);
@@ -96,7 +106,7 @@ function acked({ generation: of, last }) {
   if (of !== generation || !playback) return;
   queued -= 1;
   played += CHUNK_FRAMES;
-  postMessage({ type: 'position', seconds: played / framesPerSecond() });
+  postMessage({ type: 'position', seconds: played / wasm_bindgen.framesPerSecond() });
   if (last) {
     postMessage({ type: 'ended' });
     stop();

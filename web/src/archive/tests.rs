@@ -17,6 +17,7 @@ fn bundle() -> Vec<u8> {
         Stored::file("Cruisin\\readme.txt", b"Ripped by someone."),
         Stored::file("Cruisin\\AHX.Cruisin", CRUISIN),
         Stored::file("Cruisin\\AHX.Cruisin.info", &[0xE3, 0x10, 0, 1, 0, 0]),
+        Stored::file("Cruisin\\AHX.samp", b"samples, named like a song"),
     ])
 }
 
@@ -37,7 +38,7 @@ fn a_single_module_is_one_song() {
 #[test]
 fn an_archive_lists_only_what_plays() {
     let archive = Archive::open(bundle(), "Cruisin.lha").unwrap();
-    assert_eq!(archive.files().count(), 3);
+    assert_eq!(archive.files().count(), 4);
     let paths: Vec<String> = archive.songs().into_iter().map(|song| song.path).collect();
     assert_eq!(paths, ["Cruisin/AHX.Cruisin"]);
 }
@@ -184,11 +185,13 @@ fn names_lose_volumes_and_backslashes() {
 }
 
 #[test]
-fn icons_are_told_by_their_suffix() {
-    assert!(is_icon("AHX.Cruisin.info"));
-    assert!(is_icon("dir/mod.X.INFO"));
-    assert!(!is_icon(".info"));
-    assert!(!is_icon("info.mod"));
+fn icons_and_samples_are_told_by_their_suffix() {
+    assert!(never_a_song("AHX.Cruisin.info"));
+    assert!(never_a_song("dir/mod.X.INFO"));
+    assert!(never_a_song("Older/hipc.samp"));
+    assert!(!never_a_song(".info"));
+    assert!(!never_a_song("info.mod"));
+    assert!(!never_a_song("hipc.sampler"));
 }
 
 #[test]

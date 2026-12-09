@@ -66,19 +66,22 @@ feature unpacks Amiga LHA archives in memory.
 
 ## In the browser
 
-`web/` wraps the library for WebAssembly: open an `.lha` archive or a
-module, list the files a player takes, and play them through Web Audio.
-The emulator runs in a Web Worker, so booting a player never stalls the
-page. To try the demo (needs `wasm-bindgen-cli` at the version pinned in
-`web/Cargo.toml`):
+`web/` plays `.lha` archives and modules in the browser. Demo at
+https://mlund.github.io/uade-rs/, or locally (needs the `wasm-bindgen-cli`
+pinned in `web/Cargo.toml`):
 
 ```sh
 cargo xtask web
 python3 -m http.server -d web/www
 ```
 
-Then open http://localhost:8000, and pick or drop a file. `?url=…` opens an
-archive from a server that allows it (same origin, or CORS).
+`web/www/exotica.js` adds play buttons to UnExoticA wiki pages:
+
+```js
+mw.loader.load('https://mlund.github.io/uade-rs/exotica.js');
+```
+
+It needs CORS, with credentials, on ExoticA's download server.
 
 ## Compared with C UADE
 

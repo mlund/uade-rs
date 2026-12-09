@@ -3,7 +3,8 @@
 
 // The page: pick an archive or module, list what plays, drive the worker.
 
-const worker = new Worker('worker.js', { type: 'module' });
+const worker = new Worker('worker.js');
+worker.postMessage({ type: 'init', wasm: new URL('pkg/uade_web_bg.wasm', location.href).href });
 const $ = (id) => document.getElementById(id);
 
 let rate = null;
