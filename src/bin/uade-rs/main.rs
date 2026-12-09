@@ -8,6 +8,8 @@ mod browse;
 mod collection;
 mod companions;
 mod files;
+mod jukebox;
+mod keys;
 mod lha;
 mod play;
 mod resample;
@@ -21,10 +23,12 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use uade::{FRAMES_PER_SECOND, Filter, ModuleInfo, Panning, PlayerCatalog, Status, StereoFrame};
 
 use crate::boot::{Request, boot};
-use crate::browse::Browser;
+use crate::browse::{Browser, terminal};
 use crate::collection::{Cache, Fetcher};
 use crate::companions::{DiskCompanions, amiga_path};
 use crate::files::UadeFiles;
+use crate::jukebox::{Change, Jukebox, Speakers};
+use crate::keys::{Key, Keys};
 use crate::unexotica::IndexSource;
 
 #[derive(Parser)]
@@ -48,7 +52,7 @@ enum Command {
     Play {
         #[command(flatten)]
         song: SongArgs,
-        /// Stop after this many seconds (default: when the song ends).
+        /// Stop each subsong after this many seconds (default: when it ends).
         #[arg(long, value_parser = parse_seconds)]
         seconds: Option<f64>,
     },
@@ -120,7 +124,8 @@ struct SongArgs {
     /// Use this player (an eagleplayer.conf name) instead of detecting one.
     #[arg(long)]
     player: Option<String>,
-    /// The subsong to play (default: the player's).
+    /// The subsong to play; `play` goes on through the later ones
+    /// (default: the player's).
     #[arg(long)]
     subsong: Option<u32>,
     /// The Amiga model whose output filter to copy (default: the player's
@@ -193,11 +198,7 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), String> {
     let files = UadeFiles::locate(cli.uade_dir.as_deref())?;
     match cli.command {
-        Command::Play { song, seconds } => {
-            let booted = boot(&files, &song.request())?;
-            eprintln!("{}: {}", song.module.display(), booted.player);
-            play::play(booted.song, seconds)
-        }
+        Command::Play { song, seconds } => play(&files, &song, seconds),
         Command::Render {
             song,
             output,
@@ -221,6 +222,9 @@ fn run(cli: Cli) -> Result<(), String> {
         },
     }
 }
+
+/// How often `play` checks whether a subsong has finished.
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
 const NO_HOME: &str = "no config directory: give the index's path";
 
@@ -279,6 +283,42 @@ fn browse(
     let browser = Browser::new(entries, unexotica::label);
     let fetcher = Fetcher::spawn(unexotica::Ftp::new(&host), cache);
     browse::run(browser, fetcher, files)
+}
+
+/// Plays `song` from its subsong on through the last, each for at most
+/// `seconds`, naming each as it starts. At a terminal, `+`/`-` and digits
+/// pick the subsong and `q` quits.
+fn play(files: &UadeFiles, song: &SongArgs, seconds: Option<f64>) -> Result<(), String> {
+    let keys = Keys::open().map_err(terminal)?;
+    // Raw mode leaves the cursor where a bare line feed puts it.
+    let newline = if keys.is_some() { "\r\n" } else { "\n" };
+    let deck = Speakers::like(files.clone(), &song.request(), seconds);
+    let mut jukebox = Jukebox::new(deck);
+    let mut change = Some(jukebox.play(song.module.clone(), song.subsong));
+    loop {
+        match change {
+            Some(Change::Started) => {
+                if let Some(now) = jukebox.describe() {
+                    eprint!("{now}{newline}");
+                }
+            }
+            Some(Change::Ended) => return Ok(()),
+            Some(Change::Failed(error)) => return Err(error),
+            None => {}
+        }
+        let key = match &keys {
+            Some(keys) => keys.next(POLL_INTERVAL).map_err(terminal)?,
+            None => {
+                std::thread::sleep(POLL_INTERVAL);
+                None
+            }
+        };
+        change = match key {
+            Some(Key::Quit) => return Ok(()),
+            Some(Key::Subsong(step)) => jukebox.step(step),
+            None => jukebox.poll(),
+        };
+    }
 }
 
 fn render(

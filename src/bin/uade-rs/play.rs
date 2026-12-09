@@ -5,15 +5,16 @@
 //! ahead of the card, into a short queue; the card's callback only copies,
 //! so emulation hiccups never block it.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
 use uade::{FRAMES_PER_SECOND, Song, Status, StereoFrame};
 
+use crate::jukebox::{Finish, Finishes};
 use crate::resample::{Frame, Resampler};
 
 /// Machine frames rendered per queued block: about 23 ms.
@@ -22,38 +23,39 @@ const BLOCK_FRAMES: usize = 1024;
 const QUEUED_BLOCKS: usize = 4;
 /// Magnitude of `i16::MIN`, so the most negative sample maps to exactly -1.0.
 const FULL_SCALE: f32 = -(i16::MIN as f32);
-/// How often the main thread checks whether playback has finished.
-const POLL_INTERVAL: Duration = Duration::from_millis(50);
-/// Time for the card to play out what it holds once the queue is empty.
-const DRAIN_TIME: Duration = Duration::from_millis(250);
-
-/// Plays `song` until it ends or `seconds` have played.
-pub(crate) fn play(song: Song, seconds: Option<f64>) -> Result<(), String> {
-    start(song, seconds)?.wait();
-    Ok(())
-}
-
 /// A song playing in the background. Dropping it stops the sound at once.
 pub(crate) struct Playback {
     stop: Arc<AtomicBool>,
-    finished: Arc<AtomicBool>,
+    outcome: Arc<Outcome>,
+    /// When the queue was first seen empty, to time the card's play-out.
+    drained: OnceLock<Instant>,
     /// Held to keep the card's stream open.
     _stream: cpal::Stream,
 }
 
-impl Playback {
-    /// Whether the song has ended, its time is up, or the card failed.
-    pub(crate) fn is_finished(&self) -> bool {
-        self.finished.load(Ordering::Relaxed)
-    }
+/// Time for the card to play out what it holds once the queue is empty.
+const DRAIN_TIME: Duration = Duration::from_millis(250);
 
-    /// Returns once the song has finished and the card has played it out.
-    pub(crate) fn wait(self) {
-        while !self.is_finished() {
-            std::thread::sleep(POLL_INTERVAL);
+impl Finishes for Playback {
+    fn finish(&self) -> Option<Finish> {
+        if let Some(error) = self.outcome.failure.get() {
+            return Some(Finish::Failed(error.clone()));
         }
-        std::thread::sleep(DRAIN_TIME);
+        if !self.outcome.drained.load(Ordering::Relaxed) {
+            return None;
+        }
+        let drained = self.drained.get_or_init(Instant::now);
+        (drained.elapsed() >= DRAIN_TIME).then_some(Finish::Ended)
     }
+}
+
+/// What the card's callbacks report, read from the main thread.
+#[derive(Default)]
+struct Outcome {
+    /// The queue ran dry after the renderer stopped.
+    drained: AtomicBool,
+    /// The stream failed; this wins over `drained`.
+    failure: OnceLock<String>,
 }
 
 impl Drop for Playback {
@@ -82,11 +84,11 @@ pub(crate) fn start(song: Song, seconds: Option<f64>) -> Result<Playback, String
     let stopped = Arc::clone(&stop);
     std::thread::spawn(move || produce(song, limit, rate, &blocks, &stopped));
 
-    let finished = Arc::new(AtomicBool::new(false));
+    let outcome = Arc::new(Outcome::default());
     let stream = match format {
-        SampleFormat::F32 => open::<f32>(&device, &config, queue, Arc::clone(&finished)),
-        SampleFormat::I16 => open::<i16>(&device, &config, queue, Arc::clone(&finished)),
-        SampleFormat::U16 => open::<u16>(&device, &config, queue, Arc::clone(&finished)),
+        SampleFormat::F32 => open::<f32>(&device, &config, queue, Arc::clone(&outcome)),
+        SampleFormat::I16 => open::<i16>(&device, &config, queue, Arc::clone(&outcome)),
+        SampleFormat::U16 => open::<u16>(&device, &config, queue, Arc::clone(&outcome)),
         // The queue is dropped with it, so the renderer stops too.
         other => Err(format!("unsupported sample format {other}")),
     }?;
@@ -95,7 +97,8 @@ pub(crate) fn start(song: Song, seconds: Option<f64>) -> Result<Playback, String
         .map_err(|error| format!("audio stream: {error}"))?;
     Ok(Playback {
         stop,
-        finished,
+        outcome,
+        drained: OnceLock::new(),
         _stream: stream,
     })
 }
@@ -138,18 +141,18 @@ fn produce(
     }
 }
 
-/// An output stream fed from `queue`; sets `finished` once the queue is
-/// drained and closed, or the stream fails (the callback may then never
+/// An output stream fed from `queue`; reports to `outcome` once the queue
+/// is drained and closed, or the stream fails (the callback may then never
 /// run again).
 fn open<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: &StreamConfig,
     queue: Receiver<Vec<Frame>>,
-    finished: Arc<AtomicBool>,
+    outcome: Arc<Outcome>,
 ) -> Result<cpal::Stream, String> {
     let channels = usize::from(config.channels);
     let mut current = Vec::new().into_iter();
-    let failed = Arc::clone(&finished);
+    let failed = Arc::clone(&outcome);
     let fill = move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
         for slot in data.chunks_mut(channels) {
             let next = current.next().or_else(|| match queue.try_recv() {
@@ -158,7 +161,7 @@ fn open<T: SizedSample + FromSample<f32>>(
                     current.next()
                 }
                 Err(TryRecvError::Disconnected) => {
-                    finished.store(true, Ordering::Relaxed);
+                    outcome.drained.store(true, Ordering::Relaxed);
                     None
                 }
                 Err(TryRecvError::Empty) => None,
@@ -179,9 +182,9 @@ fn open<T: SizedSample + FromSample<f32>>(
         .build_output_stream(
             *config,
             fill,
+            // Kept for the status line: printing would land on the browser.
             move |error| {
-                eprintln!("audio: {error}");
-                failed.store(true, Ordering::Relaxed);
+                let _ = failed.failure.set(format!("audio: {error}"));
             },
             None,
         )

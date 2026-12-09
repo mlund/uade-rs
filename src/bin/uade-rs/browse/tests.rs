@@ -183,3 +183,33 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn plus_and_minus_step_subsongs() {
+    let mut browser = browser(&PATHS);
+    assert_eq!(
+        browser.press(KeyCode::Char('+')),
+        Action::Subsong(Step::Next)
+    );
+    assert_eq!(
+        browser.press(KeyCode::Char('-')),
+        Action::Subsong(Step::Previous)
+    );
+    assert_eq!(
+        browser.press(KeyCode::Char('0')),
+        Action::Subsong(Step::To(0))
+    );
+    assert_eq!(
+        browser.press(KeyCode::Char('7')),
+        Action::Subsong(Step::To(7))
+    );
+}
+
+// Invariant: while typing, every character edits the filter.
+#[test]
+fn plus_while_typing_edits_the_filter() {
+    let mut browser = browser(&PATHS);
+    browser.press(KeyCode::Char('/'));
+    assert_eq!(browser.press(KeyCode::Char('+')), Action::Nothing);
+    assert_eq!(browser.filter, "+");
+}

@@ -1652,6 +1652,7 @@ dependencies = [
  "m68k",
  "proptest",
  "ratatui",
+ "rustix",
  "suppaftp",
 ]
 

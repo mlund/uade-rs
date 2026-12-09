@@ -20,7 +20,7 @@ with the `cli` feature:
 
 ```sh
 cargo install uade --features cli
-uade-rs play songs/AHX.Cruisin
+uade-rs play songs/AHX.Cruisin   # +/- or 0-9 subsong, q quit
 uade-rs render songs/AHX.Cruisin -o music.wav --seconds 60
 uade-rs detect songs/AHX.Cruisin
 uade-rs players
@@ -39,7 +39,7 @@ and demo music, mostly in formats other than tracker modules. Its archives
 are on anonymous FTP:
 
 ```sh
-uade-rs unexotica          # / to filter, enter to open or play, q to quit
+uade-rs unexotica          # / filter, enter open or play, +/- or 0-9 subsong, q quit
 uade-rs unexotica index    # refresh the list of archives: takes minutes
 ```
 
@@ -72,10 +72,11 @@ Gains:
 - No `unsafe`; player file paths cannot climb out with `..`.
 - Players built in; macOS and Windows binaries.
 - Browses and plays UnExoticA, unpacking its LHA archives.
+- `play` and the browser go through every subsong.
 
 Missing:
 
-- Song end by timeout (silence, subsong, song) and playing every subsong.
+- Song end by timeout (silence, subsong, song), and rendering every subsong.
 - eagleplayer.conf's `always_ends`, `never_ends`, `speed_hack` and `ntsc`;
   timing is PAL only.
 - `uade.conf`, `song.conf`, the song-length database and RMC files.

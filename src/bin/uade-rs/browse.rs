@@ -15,16 +15,15 @@ use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{List, ListState, Paragraph};
 
-use crate::boot::{Request, boot};
 use crate::collection::{Entry, Fetcher};
 use crate::files::UadeFiles;
-use crate::play::{Playback, start};
+use crate::jukebox::{Change, Jukebox, Speakers, Step};
 
 /// Rows moved by Page Up and Page Down.
 const PAGE: isize = 20;
 /// How often the screen refreshes without a key, to notice a song ending.
 const TICK: Duration = Duration::from_millis(250);
-const HELP: &str = "/ filter · enter open/play · esc back · s stop · q quit";
+const HELP: &str = "/ filter · enter open/play · esc back · +/- 0-9 subsong · s stop · q quit";
 
 /// What a key asks [`run`] to do beyond changing the view.
 #[derive(Debug, PartialEq, Eq)]
@@ -35,6 +34,7 @@ pub(crate) enum Action {
     /// Fetch this archive, then [`Browser::open`] it.
     Open(Entry),
     Play(PathBuf),
+    Subsong(Step),
 }
 
 struct Row {
@@ -111,6 +111,9 @@ impl Browser {
         match key {
             KeyCode::Char('q') => return Action::Quit,
             KeyCode::Char('s') => return Action::Stop,
+            KeyCode::Char(key) if let Some(step) = Step::from_key(key) => {
+                return Action::Subsong(step);
+            }
             KeyCode::Char('/') if self.opened.is_none() => self.typing = true,
             KeyCode::Up | KeyCode::Char('k') => self.move_by(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_by(1),
@@ -238,7 +241,7 @@ impl Drop for Restore {
     }
 }
 
-fn terminal(error: impl Display) -> String {
+pub(crate) fn terminal(error: impl Display) -> String {
     format!("terminal: {error}")
 }
 
@@ -255,12 +258,11 @@ pub(crate) fn run(
     let mut screen = ratatui::try_init().map_err(terminal)?;
     let _restore = Restore;
     let mut status = HELP.to_owned();
-    let mut playback: Option<Playback> = None;
+    let mut jukebox = Jukebox::new(Speakers::new(files.clone()));
     let mut list = ListState::default();
     loop {
-        if playback.as_ref().is_some_and(Playback::is_finished) {
-            playback = None;
-            status = "ended".to_owned();
+        if let Some(change) = jukebox.poll() {
+            status = report(change, &jukebox);
         }
         if let Some((entry, result)) = fetcher.poll() {
             status = match result {
@@ -285,7 +287,7 @@ pub(crate) fn run(
             Action::Nothing => {}
             Action::Quit => return Ok(()),
             Action::Stop => {
-                playback = None;
+                jukebox.stop();
                 status = "stopped".to_owned();
             }
             Action::Open(entry) => {
@@ -295,32 +297,24 @@ pub(crate) fn run(
                 }
             }
             Action::Play(file) => {
-                // The old song stops before the new one boots.
-                drop(playback.take());
-                status = match play(files, &file) {
-                    Ok((started, player)) => {
-                        playback = Some(started);
-                        let name = file.file_name().unwrap_or_default().to_string_lossy();
-                        format!("playing {name} with {player}")
-                    }
-                    Err(error) => error,
-                };
+                status = report(jukebox.play(file, None), &jukebox);
+            }
+            Action::Subsong(step) => {
+                if let Some(change) = jukebox.step(step) {
+                    status = report(change, &jukebox);
+                }
             }
         }
     }
 }
 
-/// Boots and starts `file`; the player playing it.
-fn play(files: &UadeFiles, file: &Path) -> Result<(Playback, String), String> {
-    let request = Request {
-        module: file,
-        player: None,
-        subsong: None,
-        filter: None,
-        panning: None,
-    };
-    let booted = boot(files, &request)?;
-    Ok((start(booted.song, None)?, booted.player))
+/// The status line after `change`.
+fn report(change: Change, jukebox: &Jukebox<Speakers>) -> String {
+    match (change, jukebox.describe()) {
+        (Change::Failed(error), _) => error,
+        (_, Some(now)) => format!("playing {now}"),
+        (_, None) => "ended".to_owned(),
+    }
 }
 
 fn draw(
