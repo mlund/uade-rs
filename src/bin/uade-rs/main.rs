@@ -4,10 +4,14 @@
 //! `uade-rs`: play Amiga music with UADE's eagleplayers.
 
 mod boot;
+mod browse;
+mod collection;
 mod companions;
 mod files;
+mod lha;
 mod play;
 mod resample;
+mod unexotica;
 mod wav;
 
 use std::path::{Path, PathBuf};
@@ -17,8 +21,11 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use uade::{FRAMES_PER_SECOND, Filter, ModuleInfo, Panning, PlayerCatalog, Status, StereoFrame};
 
 use crate::boot::{Request, boot};
+use crate::browse::Browser;
+use crate::collection::{Cache, Fetcher};
 use crate::companions::{DiskCompanions, amiga_path};
 use crate::files::UadeFiles;
+use crate::unexotica::IndexSource;
 
 #[derive(Parser)]
 #[command(
@@ -69,6 +76,41 @@ enum Command {
     },
     /// List the players available.
     Players,
+    /// Browse UnExoticA's game and demo music, fetched as you play it.
+    #[command(args_conflicts_with_subcommands = true)]
+    Unexotica {
+        #[command(subcommand)]
+        command: Option<Unexotica>,
+        #[command(flatten)]
+        browse: BrowseArgs,
+    },
+}
+
+#[derive(Subcommand)]
+enum Unexotica {
+    /// Crawl the FTP server for every archive and save the list (minutes).
+    Index {
+        /// Where to save it (default: the config directory, where browse looks).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        #[arg(long, default_value = unexotica::HOST)]
+        host: String,
+    },
+    /// Pick an archive from the saved list, then a file in it to play
+    /// (the default).
+    Browse(BrowseArgs),
+}
+
+#[derive(Args)]
+struct BrowseArgs {
+    /// The list to read (default: the one index saved, else the bundled one).
+    #[arg(long)]
+    index: Option<PathBuf>,
+    /// Where fetched archives are unpacked (default: a temporary directory).
+    #[arg(long, value_name = "DIR")]
+    cache_dir: Option<PathBuf>,
+    #[arg(long, default_value = unexotica::HOST)]
+    host: String,
 }
 
 #[derive(Args)]
@@ -169,7 +211,74 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             Ok(())
         }
+        Command::Unexotica {
+            command,
+            browse: defaults,
+        } => match command {
+            Some(Unexotica::Index { output, host }) => index(output, &host),
+            Some(Unexotica::Browse(args)) => browse(args, &files),
+            None => browse(defaults, &files),
+        },
     }
+}
+
+const NO_HOME: &str = "no config directory: give the index's path";
+
+/// Crawls `host` and saves the index, replacing any old one only once the
+/// new one is complete.
+fn index(output: Option<PathBuf>, host: &str) -> Result<(), String> {
+    let path = output
+        .or_else(|| collection::config_file(unexotica::INDEX))
+        .ok_or(NO_HOME)?;
+    let mut folders = 0;
+    let entries = unexotica::Ftp::new(host)
+        .crawl(|folder| {
+            folders += 1;
+            eprint!("\r{folders} folders: {folder:<60.60}");
+        })
+        .map_err(|error| format!("{host}: {error}"))?;
+    eprintln!(
+        "\r{} archives in {folders} folders{:<60}",
+        entries.len(),
+        ""
+    );
+    let text = unexotica::format_index(&entries);
+    collection::replace_atomically(&path, |staging| std::fs::write(staging, &text))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    eprintln!("saved {}", path.display());
+    Ok(())
+}
+
+/// Browses the saved index of UnExoticA, fetching from its host.
+fn browse(
+    BrowseArgs {
+        index,
+        cache_dir,
+        host,
+    }: BrowseArgs,
+    files: &UadeFiles,
+) -> Result<(), String> {
+    let source = IndexSource::choose(index, collection::config_file(unexotica::INDEX));
+    let text = source.read().map_err(|error| {
+        let hint = if error.kind() == std::io::ErrorKind::NotFound {
+            "; run `uade-rs unexotica index` to save one"
+        } else {
+            ""
+        };
+        format!("{source}: {error}{hint}")
+    })?;
+    let entries = unexotica::parse_index(&text);
+    if entries.is_empty() {
+        return Err(format!("{source}: no archives listed"));
+    }
+    let cache = match cache_dir {
+        Some(directory) => Cache::new(directory),
+        None => Cache::temporary("unexotica")
+            .map_err(|error| format!("cache: {error}; pass --cache-dir"))?,
+    };
+    let browser = Browser::new(entries, unexotica::label);
+    let fetcher = Fetcher::spawn(unexotica::Ftp::new(&host), cache);
+    browse::run(browser, fetcher, files)
 }
 
 fn render(

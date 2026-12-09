@@ -3,13 +3,16 @@ members = [".", "xtask"]
 
 [workspace.package]
 edition = "2024"
-# The m68k crate needs 1.93.
-rust-version = "1.93"
+# delharc 0.8 (Amiga LHA names) needs 1.95.
+rust-version = "1.95"
 license = "GPL-2.0-or-later"
 
 [package]
 name = "uade"
 version = "0.3.0"
+# Publishing would swap the Paula fork for crates.io's unfixed release.
+# Drop once the fix is upstream.
+publish = false
 edition.workspace = true
 rust-version.workspace = true
 # GPL Rust code, LGPL score and players of mixed licences: see COPYING.uade.
@@ -33,8 +36,17 @@ include = [
 default = ["players"]
 # UADE's players, one static each in `players`.
 players = []
-# The uade-rs command, with the players built in.
-cli = ["players", "dep:clap", "dep:cpal"]
+# The uade-rs command, with the players built in and the UnExoticA browser.
+cli = [
+    "players",
+    "dep:clap",
+    "dep:cpal",
+
+    "dep:delharc",
+    "dep:dirs",
+    "dep:ratatui",
+    "dep:suppaftp",
+]
 
 [[bin]]
 name = "uade-rs"
@@ -45,11 +57,16 @@ name = "one_player"
 required-features = ["players"]
 
 [dependencies]
-emu198x-commodore-paula-8364 = { version = "0.7.1", default-features = false }
+# Fork until emu198x/commodore-paula-8364 takes the length-latch fix.
+emu198x-commodore-paula-8364 = { version = "0.7.1", git = "https://github.com/mlund/commodore-paula-8364", rev = "6ce2d967fcf93222a34b9e9d3daf4ceaea96c01a", default-features = false }
 emu198x-mos-cia-8520 = { version = "0.1.1", default-features = false }
 m68k = { version = "0.18.4", default-features = false }
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"], optional = true }
 cpal = { version = "0.18.2", default-features = false, optional = true }
+suppaftp = { version = "13.1.0", default-features = false, optional = true }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"], optional = true }
+delharc = { version = "0.8.0", default-features = false, features = ["std", "lh1", "no-unsafe-assertions"], optional = true }
+dirs = { version = "7.0.0", default-features = false, optional = true }
 
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }

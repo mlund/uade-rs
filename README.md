@@ -24,12 +24,30 @@ uade-rs play songs/AHX.Cruisin
 uade-rs render songs/AHX.Cruisin -o music.wav --seconds 60
 uade-rs detect songs/AHX.Cruisin
 uade-rs players
+uade-rs unexotica   # browse and play UnExoticA (below)
 ```
 
 From a checkout, use `cargo run --release --features cli -- play songs/AHX.Cruisin`.
 
 The command includes UADE's score and players. To use a separate UADE
 installation or checkout, pass `--uade-dir DIR` before the command.
+
+### Browsing UnExoticA
+
+[UnExoticA](https://www.exotica.org.uk/wiki/UnExoticA) collects Amiga game
+and demo music, mostly in formats other than tracker modules. Its archives
+are on anonymous FTP:
+
+```sh
+uade-rs unexotica          # / to filter, enter to open or play, q to quit
+uade-rs unexotica index    # refresh the list of archives: takes minutes
+```
+
+A list of archives comes with uade-rs; `index` crawls the server for a
+newer one. Browsing fetches each archive as you open it, unpacks it to a temporary
+directory and keeps it there for next time. The server limits each
+connection to 500 KiB/s and asks bulk downloaders to use a mirror, so
+please browse rather than mirror the archive with this.
 
 ## Library
 
@@ -53,6 +71,7 @@ Gains:
 - Per-channel output and structured song info.
 - No `unsafe`; player file paths cannot climb out with `..`.
 - Players built in; macOS and Windows binaries.
+- Browses and plays UnExoticA, unpacking its LHA archives.
 
 Missing:
 
@@ -63,7 +82,8 @@ Missing:
 - Most of `uade123`'s options, and uadefs, uadesimple and the Python
   bindings.
 
-The CPU is the `m68k` crate's 68020, not UAE's, so timing may differ.
+The CPU is the `m68k` crate's 68020 and Paula is emu198x's, not UAE's, so
+timing and sound may differ.
 
 ## Development
 

@@ -257,3 +257,58 @@ fn this_checkout_serves_as_uade_dir() -> std::io::Result<()> {
     assert!(output.status.success(), "{}", stderr(&output));
     Ok(())
 }
+
+#[test]
+fn browse_without_an_index_says_how_to_make_one() -> std::io::Result<()> {
+    let root = stand_in_uade("no-index")?;
+    let missing = root.join("no-such-index.txt");
+    let output = uade_rs(
+        &root,
+        &["unexotica", "browse", "--index", &missing.to_string_lossy()],
+    )?;
+    assert!(!output.status.success());
+    let message = stderr(&output);
+    assert!(message.contains("no-such-index.txt"), "{message}");
+    assert!(message.contains("unexotica index"), "{message}");
+    std::fs::remove_dir_all(root)
+}
+
+#[test]
+fn unexotica_alone_browses() -> std::io::Result<()> {
+    let root = stand_in_uade("bare-unexotica")?;
+    let missing = root.join("no-such-index.txt");
+    let output = uade_rs(&root, &["unexotica", "--index", &missing.to_string_lossy()])?;
+    assert!(!output.status.success());
+    let message = stderr(&output);
+    assert!(message.contains("no-such-index.txt"), "{message}");
+    assert!(message.contains("unexotica index"), "{message}");
+    std::fs::remove_dir_all(root)
+}
+
+#[test]
+fn browse_refuses_an_index_without_archives() -> std::io::Result<()> {
+    let root = stand_in_uade("empty-index")?;
+    let index = root.join("index.txt");
+    std::fs::write(&index, "# nothing\nGame/A/readme.txt\n")?;
+    let output = uade_rs(
+        &root,
+        &["unexotica", "browse", "--index", &index.to_string_lossy()],
+    )?;
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("no archives"),
+        "{}",
+        stderr(&output)
+    );
+    std::fs::remove_dir_all(root)
+}
+
+#[test]
+fn unexotica_help_lists_index_and_browse() -> std::io::Result<()> {
+    let root = stand_in_uade("unexotica-help")?;
+    let output = uade_rs(&root, &["unexotica", "--help"])?;
+    assert!(output.status.success());
+    let help = stdout(&output);
+    assert!(help.contains("index") && help.contains("browse"), "{help}");
+    std::fs::remove_dir_all(root)
+}
