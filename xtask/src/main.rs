@@ -212,7 +212,18 @@ fn mutants(base: &str) -> bool {
         return false;
     }
     let path = path.to_string_lossy().into_owned();
-    run(&Check::new("mutants", &["mutants", "--in-diff", &path]))
+    // Without these, the CLI's tests and the web crate's code go unmutated.
+    run(&Check::new(
+        "mutants",
+        &[
+            "mutants",
+            "--in-diff",
+            &path,
+            "--workspace",
+            "--features",
+            "uade/cli",
+        ],
+    ))
 }
 
 /// Build the wasm module and its JavaScript glue for the demo page.

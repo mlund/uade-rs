@@ -43,6 +43,56 @@ fn an_archive_lists_only_what_plays() {
     assert_eq!(paths, ["Cruisin/AHX.Cruisin"]);
 }
 
+// Invariant: a listed song plays the member it was listed for, even when
+// another member's name normalises to the same path.
+#[test]
+fn every_listed_song_plays_the_member_it_names() {
+    let bytes = archive(&[
+        Stored::file("Song", b"just some text"),
+        Stored::file("Disk:Song", CRUISIN),
+    ]);
+    let archive = Archive::open(bytes, "x.lha").unwrap();
+    let songs = archive.songs();
+    assert_eq!(songs.len(), 1);
+    for song in songs {
+        assert!(archive.play(&song.path, None).is_ok(), "{}", song.path);
+    }
+}
+
+// Invariant: a disk's files stay together under their names, so suffixes
+// and companions still match, when dropping volumes would merge names.
+#[test]
+fn volumes_become_folders_only_when_dropping_them_clashes() {
+    let names = |stored: &[Stored<'_>]| -> Vec<String> {
+        let archive = Archive::open(archive(stored), "x.lha").unwrap();
+        archive.files().map(str::to_owned).collect()
+    };
+    assert_eq!(
+        names(&[Stored::file("DF0:x", b"1"), Stored::file("DF0:y", b"2")]),
+        ["x", "y"]
+    );
+    assert_eq!(
+        names(&[
+            Stored::file("DF0:x", b"1"),
+            Stored::file("DF1:X", b"2"),
+            Stored::file("DF1:y", b"3"),
+        ]),
+        ["DF0/x", "DF1/X", "DF1/y"]
+    );
+}
+
+// Invariant: a member keeps its own name; only clashing copies are renamed.
+#[test]
+fn names_stay_apart_ignoring_case() {
+    let bytes = archive(&[
+        Stored::file("A", b"1"),
+        Stored::file("a", b"2"),
+        Stored::file("a~2", b"3"),
+    ]);
+    let archive = Archive::open(bytes, "x.lha").unwrap();
+    assert_eq!(archive.files().collect::<Vec<_>>(), ["A", "a~3", "a~2"]);
+}
+
 #[test]
 fn a_broken_archive_does_not_open() {
     let mut bytes = bundle();
@@ -199,4 +249,42 @@ fn lha_is_told_by_its_method() {
     assert!(is_lha(&bundle()));
     assert!(!is_lha(CRUISIN));
     assert!(!is_lha(b"ab"));
+}
+
+/// A Startrekker module: AudioSculpture when a `.nt` file lies beside it.
+fn startrekker() -> Vec<u8> {
+    let mut module = vec![0; 2048];
+    module[1080..1084].copy_from_slice(b"FLT4");
+    module
+}
+
+// A renamed copy must still find the companions renamed with it.
+#[test]
+fn a_renamed_copy_is_detected_like_the_original() {
+    let bytes = archive(&[
+        Stored::file("A:song.mod", &startrekker()),
+        Stored::file("A:song.mod.nt", b"synth sounds"),
+        Stored::file("B:song.mod", &startrekker()),
+        Stored::file("B:song.mod.nt", b"synth sounds"),
+    ]);
+    let archive = Archive::open(bytes, "x.lha").unwrap();
+    let players: Vec<(String, String)> = archive
+        .songs()
+        .into_iter()
+        .map(|song| (song.path, song.player))
+        .collect();
+    assert_eq!(players.len(), 2, "{players:?}");
+    assert_eq!(players[0].1, players[1].1, "{players:?}");
+}
+
+// A copy named by its suffix must stay a song once renamed.
+#[test]
+fn a_renamed_copy_named_by_suffix_stays_a_song() {
+    let bytes = archive(&[
+        Stored::file("A:tune.ahx", &[0; 16]),
+        Stored::file("B:tune.ahx", &[0; 16]),
+    ]);
+    let archive = Archive::open(bytes, "x.lha").unwrap();
+    let paths: Vec<String> = archive.songs().into_iter().map(|song| song.path).collect();
+    assert_eq!(paths.len(), 2, "{paths:?}");
 }

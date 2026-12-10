@@ -394,6 +394,21 @@ fn members_differing_in_case_are_kept_apart() {
     assert_eq!(names, ["smp.x", "SMP.x~2", "Smp.X~3"]);
 }
 
+// Invariant: a member keeps its own name; only clashing copies are renamed.
+#[test]
+fn a_member_keeps_its_own_name() {
+    let mut members: Vec<lha::Member> = ["a", "A", "a~2"]
+        .into_iter()
+        .map(|name| lha::Member {
+            path: RelPath::new(name).unwrap(),
+            data: name.as_bytes().to_vec(),
+        })
+        .collect();
+    keep_apart(&mut members);
+    let names: Vec<_> = members.iter().map(|member| member.path.as_str()).collect();
+    assert_eq!(names, ["a", "A~3", "a~2"]);
+}
+
 /// A collection that answers only when the test lets it.
 struct Gated {
     inner: Memory,
@@ -463,6 +478,50 @@ fn fetcher_reports_failures() {
     let (opened, result) = answer(&mut fetcher);
     assert_eq!(opened, entry("Game/A/missing.lha"));
     assert_eq!(result.err().unwrap().kind(), io::ErrorKind::NotFound);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A gated collection whose first fetch fails, as a dropped connection does.
+struct FailsFirst {
+    gated: Gated,
+    failed: bool,
+}
+
+impl Collection for FailsFirst {
+    fn fetch(&mut self, entry: &Entry) -> io::Result<Vec<u8>> {
+        let result = self.gated.fetch(entry);
+        if self.failed {
+            return result;
+        }
+        self.failed = true;
+        Err(io::Error::from(io::ErrorKind::ConnectionReset))
+    }
+}
+
+// Invariant: the latest request is answered, even when an earlier one was
+// for the same entry.
+#[test]
+fn fetcher_answers_a_repeated_request_not_its_predecessor() {
+    let root = scratch("fetcher-repeat");
+    let mut inner = Memory::default();
+    inner.files.insert(
+        "Game/A/song.lha".to_owned(),
+        archive(&[Stored::file("mdat.x", b"tune")]),
+    );
+    let (open, gate) = std::sync::mpsc::channel();
+    let source = FailsFirst {
+        gated: Gated { inner, gate },
+        failed: false,
+    };
+    let mut fetcher = Fetcher::spawn(source, Cache::new(root.clone()));
+    fetcher.request(entry("Game/A/song.lha")).unwrap();
+    fetcher.request(entry("Game/A/song.lha")).unwrap();
+    open.send(()).unwrap();
+    open.send(()).unwrap();
+    let (opened, result) = answer(&mut fetcher);
+    assert_eq!(opened, entry("Game/A/song.lha"));
+    assert_eq!(result.unwrap().files.len(), 1);
+    assert!(fetcher.poll().is_none());
     std::fs::remove_dir_all(root).unwrap();
 }
 

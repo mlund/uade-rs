@@ -196,7 +196,7 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<(), String> {
-    let files = UadeFiles::locate(cli.uade_dir.as_deref())?;
+    let files = UadeFiles::locate(cli.uade_dir.as_deref());
     match cli.command {
         Command::Play { song, seconds } => play(&files, &song, seconds),
         Command::Render {

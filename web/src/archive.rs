@@ -5,6 +5,7 @@
 //! playing them with the rest as companion files. Pure Rust, so it is
 //! tested natively; the wasm layer only wraps it.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -88,21 +89,23 @@ impl Archive {
     /// # Errors
     /// [`OpenError`] when an LHA archive does not unpack.
     pub fn open(bytes: Vec<u8>, file_name: &str) -> Result<Self, OpenError> {
-        let files: Vec<File> = if is_lha(&bytes) {
+        let mut files: Vec<File> = if is_lha(&bytes) {
             uade::lha::unpack(&bytes)
                 .map_err(OpenError)?
                 .into_iter()
                 .map(|member| File {
-                    name: normalized(&member.name),
+                    name: member.name,
                     data: member.data,
                 })
                 .collect()
         } else {
             vec![File {
-                name: normalized(file_name),
+                name: file_name.to_owned(),
                 data: bytes,
             }]
         };
+        localise(&mut files);
+        keep_apart(&mut files);
         let players = Players::all();
         let catalog = players.catalog();
         Ok(Self {
@@ -288,6 +291,53 @@ fn is_lha(bytes: &[u8]) -> bool {
 fn normalized(name: &str) -> String {
     let local = name.rsplit_once(':').map_or(name, |(_, rest)| rest);
     local.replace('\\', "/").trim_start_matches('/').to_owned()
+}
+
+/// Gives files names as players spell them: volumes dropped, unless that
+/// would merge two names, in which case every volume becomes a folder. A
+/// disk's files then stay together under their own names, so suffixes and
+/// companion files still match.
+fn localise(files: &mut [File]) {
+    let dropped: Vec<String> = files.iter().map(|file| normalized(&file.name)).collect();
+    let mut seen = HashSet::new();
+    let clash = !dropped
+        .iter()
+        .all(|name| seen.insert(name.to_ascii_lowercase()));
+    for (file, dropped) in files.iter_mut().zip(dropped) {
+        file.name = if clash {
+            normalized(&file.name.replace(':', "/"))
+        } else {
+            dropped
+        };
+    }
+}
+
+/// Renames files whose names still equal an earlier one's, ignoring case
+/// as lookups do, so a name picks one file: the one listed is the one
+/// played. Copies get the first free `~2`, `~3`…; a file really named so
+/// keeps its name. A renamed copy may lose its suffix; only names that
+/// clash within one volume get here.
+fn keep_apart(files: &mut [File]) {
+    let originals: HashSet<String> = files
+        .iter()
+        .map(|file| file.name.to_ascii_lowercase())
+        .collect();
+    let mut taken = HashSet::new();
+    for file in files {
+        if taken.insert(file.name.to_ascii_lowercase()) {
+            continue;
+        }
+        let mut copy = 1;
+        let name = loop {
+            copy += 1;
+            let name = format!("{}~{copy}", file.name);
+            let key = name.to_ascii_lowercase();
+            if !originals.contains(&key) && taken.insert(key) {
+                break name;
+            }
+        };
+        file.name = name;
+    }
 }
 
 fn join(directory: &str, name: &str) -> String {

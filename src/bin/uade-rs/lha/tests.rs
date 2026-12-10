@@ -61,6 +61,30 @@ fn roots_and_volumes_are_dropped() {
     );
 }
 
+// Invariant: a disk's files stay together under their names, so suffixes
+// and companions still match, when dropping volumes would merge names.
+#[test]
+fn volumes_become_folders_only_when_dropping_them_clashes() {
+    let bytes = archive(&[
+        Stored::file("DF0:x", b"1"),
+        Stored::file("DF1:X", b"2"),
+        Stored::file("DF1:y", b"3"),
+    ]);
+    assert_eq!(names(&unpack(&bytes).unwrap()), ["DF0/x", "DF1/X", "DF1/y"]);
+}
+
+// Invariant: keeping a volume as a folder never leaves the archive's
+// directory.
+#[test]
+fn a_volume_kept_as_a_folder_cannot_climb_out() {
+    let bytes = archive(&[Stored::file("DF0:x", b"1"), Stored::file("DF1:../x", b"2")]);
+    if let Ok(members) = unpack(&bytes) {
+        for member in members {
+            assert!(!member.path.as_str().split('/').any(|part| part == ".."));
+        }
+    }
+}
+
 // Invariant: every member can be written on any system.
 #[test]
 fn names_windows_refuses_are_made_storable() {

@@ -20,13 +20,6 @@ pub(crate) enum UadeFile<'a> {
     PlayerData(CompanionPath<'a>),
 }
 
-/// Standard install locations, tried after `--uade-dir`, `$UADE_DIR` and the bundled files.
-const STANDARD_DIRECTORIES: [&str; 3] = [
-    "/usr/local/share/uade",
-    "/opt/homebrew/share/uade",
-    "/usr/share/uade",
-];
-
 /// Where a score was put: installed next to the conf, or built in a
 /// checkout.
 const SCORE_PATHS: [&str; 2] = ["score", "amigasrc/score/score"];
@@ -48,24 +41,13 @@ pub(crate) struct UadeFiles {
 
 impl UadeFiles {
     /// A directory the user names (`--uade-dir`, else `$UADE_DIR`), else
-    /// the bundled files, else a standard installation.
-    pub(crate) fn locate(explicit: Option<&Path>) -> Result<Self, String> {
+    /// the bundled files, which the CLI always has.
+    pub(crate) fn locate(explicit: Option<&Path>) -> Self {
         let named = explicit
             .map(Path::to_path_buf)
             .or_else(|| std::env::var_os("UADE_DIR").map(PathBuf::from));
-        let named = named.map(Source::Directory).or(Some(Source::Bundled));
-        let installed = || {
-            STANDARD_DIRECTORIES
-                .iter()
-                .map(PathBuf::from)
-                .find(|directory| directory.join("eagleplayer.conf").is_file())
-                .map(Source::Directory)
-        };
-        let source = named.or_else(installed).ok_or(
-            "UADE's players not found: pass --uade-dir or set UADE_DIR to a UADE \
-             installation or checkout",
-        )?;
-        Ok(Self { source })
+        let source = named.map_or(Source::Bundled, Source::Directory);
+        Self { source }
     }
 
     /// The file's bytes, if it exists.
@@ -219,6 +201,15 @@ mod tests {
         assert_eq!(find_ignoring_case(&root.join("env/missing")), None);
         // Relative paths start from the working directory (the crate's).
         assert!(find_ignoring_case(Path::new("SRC/Lib.rs")).is_some());
+        std::fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn a_named_directory_is_used() -> std::io::Result<()> {
+        let root = scratch("named")?;
+        std::fs::write(root.join("score"), b"named score")?;
+        let files = UadeFiles::locate(Some(&root));
+        assert_eq!(files.read(UadeFile::Score), Some(b"named score".to_vec()));
         std::fs::remove_dir_all(root)
     }
 

@@ -224,7 +224,10 @@ pub(crate) struct Unpacked {
 pub(crate) struct Fetcher {
     requests: Sender<Entry>,
     results: Receiver<(Entry, io::Result<Unpacked>)>,
-    wanted: Option<Entry>,
+    /// Answers still to come. One thread answers in order, so the latest
+    /// request's is the last; counting, not matching entries, since one
+    /// entry may be asked for twice.
+    pending: usize,
 }
 
 impl Fetcher {
@@ -246,7 +249,7 @@ impl Fetcher {
         Self {
             requests,
             results,
-            wanted: None,
+            pending: 0,
         }
     }
 
@@ -256,38 +259,49 @@ impl Fetcher {
     /// When the fetching thread is gone.
     pub(crate) fn request(&mut self, entry: Entry) -> io::Result<()> {
         self.requests
-            .send(entry.clone())
+            .send(entry)
             .map_err(|_| io::Error::other("fetching stopped"))?;
-        self.wanted = Some(entry);
+        self.pending += 1;
         Ok(())
     }
 
     /// The latest request's outcome, once it is in; never waits.
     pub(crate) fn poll(&mut self) -> Option<(Entry, io::Result<Unpacked>)> {
-        while let Ok((entry, result)) = self.results.try_recv() {
-            if self.wanted.as_ref() == Some(&entry) {
-                self.wanted = None;
-                return Some((entry, result));
+        while let Ok(answer) = self.results.try_recv() {
+            self.pending = self.pending.saturating_sub(1);
+            if self.pending == 0 {
+                return Some(answer);
             }
         }
         None
     }
 }
 
-/// Renames members whose paths match another's but for case, which
+/// Renames members whose paths match an earlier one's but for case, which
 /// sanitising or the archive itself can produce, so none overwrites another
-/// where file names ignore case. Later ones get `~2`, `~3`…
+/// where file names ignore case. Copies get the first free `~2`, `~3`…; a
+/// member really named so keeps its name. Unicode case, as file systems
+/// fold it.
 fn keep_apart(members: &mut [lha::Member]) {
+    let originals: std::collections::HashSet<String> = members
+        .iter()
+        .map(|member| member.path.as_str().to_lowercase())
+        .collect();
     let mut taken = std::collections::HashSet::new();
     for member in members {
-        let mut path = member.path.clone();
+        if taken.insert(member.path.as_str().to_lowercase()) {
+            continue;
+        }
         let mut copy = 1;
-        while !taken.insert(path.as_str().to_lowercase()) {
+        member.path = loop {
             copy += 1;
             // `~` and digits are storable, so this stays a RelPath.
-            path = RelPath(format!("{}~{copy}", member.path));
-        }
-        member.path = path;
+            let path = RelPath(format!("{}~{copy}", member.path));
+            let key = path.as_str().to_lowercase();
+            if !originals.contains(&key) && taken.insert(key) {
+                break path;
+            }
+        };
     }
 }
 
