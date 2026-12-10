@@ -1,20 +1,18 @@
-# Unix Amiga Delitracker Emulator in Rust
+# ~~Unix~~ Amiga Delitracker Emulator in Rust
 
 Play Amiga music with UADE's EaglePlayer modules. This Rust port aims to make
-UADE usable in WebAssembly and across a broad range of platforms. It uses
+UADE usable in WebAssembly and across many platforms, including Windows. It uses
 existing Rust libraries for the 68000 family CPU and Paula audio chip.
 
 UADE (Unix Amiga Delitracker Emulator) by Heikki Orsila replays Amiga music
 through an emulated Amiga and the EaglePlayer API.
 See the [original UADE project](https://zakalwe.fi/uade/).
-`uade-rs` is an independent port, not part of the original project, and would
-have been impossible without it.
+`uade-rs` is independent from the original but would have been impossible without it.
 
 ## Use
 
 The `uade-rs` command plays modules, renders WAV files, detects players, and
-lists available players. Prebuilt binaries for macOS (Apple silicon and
-Intel) and Windows are on the
+lists available players. Binaries for macOS and Windows are on the
 [releases page](https://github.com/mlund/uade-rs/releases). Or install it
 with the `cli` feature:
 
@@ -27,7 +25,7 @@ uade-rs players
 uade-rs unexotica   # browse and play UnExoticA (below)
 ```
 
-From a checkout, use `cargo run --release --features cli -- play songs/AHX.Cruisin`.
+From source, use `cargo run --release --features cli -- play songs/AHX.Cruisin`.
 
 The command includes UADE's score and players. To use a separate UADE
 installation or checkout, pass `--uade-dir DIR` before the command.
@@ -35,19 +33,17 @@ installation or checkout, pass `--uade-dir DIR` before the command.
 ### Browsing UnExoticA
 
 [UnExoticA](https://www.exotica.org.uk/wiki/UnExoticA) collects Amiga game
-and demo music, mostly in formats other than tracker modules. Its archives
-are on anonymous FTP:
+and demo music, mostly in formats other than tracker modules.
 
 ```sh
 uade-rs unexotica          # / filter, enter open or play, +/- or 0-9 subsong, q quit
 uade-rs unexotica index    # refresh the list of archives: takes minutes
 ```
 
-A list of archives comes with uade-rs; `index` crawls the server for a
-newer one. Browsing fetches each archive as you open it, unpacks it to a temporary
-directory and keeps it there for next time. The server limits each
-connection to 500 KiB/s and asks bulk downloaders to use a mirror, so
-please browse rather than mirror the archive with this.
+A list of archives comes with uade-rs; `index` crawls the server to refresh it.
+Browsing fetches archives as you open it, and caches it for next time.
+The server limits each
+connection to 500 KiB/s and asks bulk downloaders to use a mirror.
 
 ## Library
 
@@ -66,7 +62,7 @@ feature unpacks Amiga LHA archives in memory.
 
 ## In the browser
 
-`web/` plays `.lha` archives and modules in the browser. Demo at
+`web/` plays `.lha` archives and modules in the browser. Demo up at
 https://mlund.github.io/uade-rs/, or locally (needs the `wasm-bindgen-cli`
 pinned in `web/Cargo.toml`):
 
@@ -74,14 +70,6 @@ pinned in `web/Cargo.toml`):
 cargo xtask web
 python3 -m http.server -d web/www
 ```
-
-`web/www/exotica.js` adds play buttons to UnExoticA wiki pages:
-
-```js
-mw.loader.load('https://mlund.github.io/uade-rs/exotica.js');
-```
-
-It needs CORS, with credentials, on ExoticA's download server.
 
 ## Compared with C UADE
 
@@ -103,7 +91,7 @@ Missing:
 - Most of `uade123`'s options, and uadefs, uadesimple and the Python
   bindings.
 
-The CPU is the `m68k` crate's 68020 and Paula is emu198x's, not UAE's, so
+The CPU is the `m68k` crate's 68020 and Paula is `emu198x`'s, not UAE's, so
 timing and sound may differ.
 
 ## Development
