@@ -57,29 +57,26 @@ enum CiaRegister {
 }
 
 impl CiaRegister {
-    const ALL: [Self; 15] = [
-        Self::PortA,
-        Self::PortB,
-        Self::PortADirection,
-        Self::PortBDirection,
-        Self::TimerALow,
-        Self::TimerAHigh,
-        Self::TimerBLow,
-        Self::TimerBHigh,
-        Self::TimeOfDayLow,
-        Self::TimeOfDayMiddle,
-        Self::TimeOfDayHigh,
-        Self::SerialData,
-        Self::InterruptControl,
-        Self::ControlA,
-        Self::ControlB,
-    ];
-
     /// `None` for register `$B`, which is not connected.
     fn decode(number: u32) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|register| u32::from(register.number()) == number)
+        Some(match number {
+            0x0 => Self::PortA,
+            0x1 => Self::PortB,
+            0x2 => Self::PortADirection,
+            0x3 => Self::PortBDirection,
+            0x4 => Self::TimerALow,
+            0x5 => Self::TimerAHigh,
+            0x6 => Self::TimerBLow,
+            0x7 => Self::TimerBHigh,
+            0x8 => Self::TimeOfDayLow,
+            0x9 => Self::TimeOfDayMiddle,
+            0xA => Self::TimeOfDayHigh,
+            0xC => Self::SerialData,
+            0xD => Self::InterruptControl,
+            0xE => Self::ControlA,
+            0xF => Self::ControlB,
+            _ => return None,
+        })
     }
 
     fn number(self) -> u8 {
@@ -273,6 +270,21 @@ impl Cias {
         let bits = chip.peek(control.number());
         if bits & CR_RUNMODE != 0 {
             chip.write(control.number(), bits | CR_START | CR_LOAD);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CiaRegister;
+
+    // The match repeats the enum's numbers; this keeps them in step.
+    #[test]
+    fn every_register_number_but_b_decodes_to_itself() {
+        for number in 0..=0xFF_u32 {
+            let decoded = CiaRegister::decode(number).map(|r| u32::from(r.number()));
+            let expected = (number <= 0xF && number != 0xB).then_some(number);
+            assert_eq!(decoded, expected, "register {number:#x}");
         }
     }
 }
