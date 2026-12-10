@@ -1,7 +1,8 @@
 # ~~Unix~~ Amiga Delitracker Emulator in Rust
 
 Play Amiga music with UADE's EaglePlayer modules. This Rust port aims to make
-UADE usable in WebAssembly and across many platforms, including Windows. It uses
+UADE usable in WebAssembly ([demo](https://mlund.github.io/uade-rs/))
+and across many platforms, including Windows. It uses
 existing Rust libraries for the 68000 family CPU and Paula audio chip.
 
 UADE (Unix Amiga Delitracker Emulator) by Heikki Orsila replays Amiga music
