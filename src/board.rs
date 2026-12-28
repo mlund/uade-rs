@@ -11,7 +11,7 @@ mod cias;
 
 use cias::{CiaAddress, CiaInterrupts, Cias, in_cia_space};
 use emu198x_commodore_paula_8364::{
-    AudioField, Paula8364,
+    AudioField, Paula8364, PaulaAudioDmaState,
     bits::{
         ADKCON_USE_PER, ADKCON_USE_VOL, DMA_AUD, DMA_MASTER, INT_EXTER as EXTERNAL_REQUEST,
         INT_PORTS as PORTS_REQUEST, INT_SETCLR as SET_CLEAR, INT_VERTB as VERTICAL_BLANK_REQUEST,
@@ -343,21 +343,34 @@ impl Board {
     /// The mix is these levels' sum (0+3 left, 1+2 right, as the Amiga
     /// wires them), so meters and what is heard come from one formula.
     pub(crate) fn run(&mut self, colour_clocks: u32, levels: &mut [f32; 4]) {
+        // Once a call, as Paula's snapshot is too slow for every clock; a
+        // call is far shorter than a sample.
+        let playing = self.playing_channels();
         for _ in 0..colour_clocks {
             self.advance_colour_clock();
-            self.add_channel_levels(levels);
+            self.add_channel_levels(playing, levels);
         }
+    }
+
+    /// Which channels sound. As in UADE, a stopped one is silent: Paula's
+    /// latch holds its last sample, which would offset the notes after it.
+    fn playing_channels(&self) -> [bool; 4] {
+        self.chipset
+            .paula
+            .audio_diagnostic_snapshot()
+            .channels
+            .map(|channel| channel.state == PaulaAudioDmaState::Playing)
     }
 
     /// Each channel's term in Paula's mix (the crate's `mix_sample`, halved
     /// as in `mix_audio_stereo`, which sums two per side), with channels
     /// that modulate another muted as there. The crate's host gains are
     /// left out: they stay at their defaults, which change nothing.
-    fn add_channel_levels(&self, levels: &mut [f32; 4]) {
+    fn add_channel_levels(&self, playing: [bool; 4], levels: &mut [f32; 4]) {
         let paula = &self.chipset.paula;
         let modulators = paula.adkcon();
-        for (channel, level) in AudioChannel::ALL.into_iter().zip(levels.iter_mut()) {
-            if channel.modulates(modulators) {
+        for ((channel, playing), level) in AudioChannel::ALL.into_iter().zip(playing).zip(levels) {
+            if !playing || channel.modulates(modulators) {
                 continue;
             }
             if let Some(state) = paula.audio_state(channel.index()) {

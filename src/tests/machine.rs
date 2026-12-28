@@ -9,8 +9,8 @@ use super::started_machine;
 use crate::{LoadError, Machine, StereoFrame};
 use common::{
     Channel, FRAMES_PER_LINE, HANDLER_ADDRESS, LOUD, POSITIVE_PULSE, PROGRAM_ADDRESS, Program,
-    SAMPLE_ADDRESS, SQUARE_WAVE, dma_startup_frames, extremes, positive_peaks, register,
-    rising_edges, start_looping_sample, status,
+    SAMPLE_ADDRESS, SAMPLE_LENGTH, SQUARE_WAVE, dma_startup_frames, extremes, positive_peaks,
+    register, rising_edges, start_looping_sample, status,
 };
 use m68k::{AddressBus, CpuCore, CpuType};
 use proptest::prelude::*;
@@ -561,5 +561,28 @@ fn switching_one_channel_off_leaves_the_others_playing() -> Result<(), LoadError
         &right[..40]
     );
     assert_eq!(extremes(&left(settled)), Some((8192, -8192)));
+    Ok(())
+}
+
+// UAE's audio.c zeroes a channel that goes idle. The sample never reaches
+// zero, so only the stop can silence it.
+#[test]
+fn stopped_channel_falls_silent() -> Result<(), LoadError> {
+    const STOP_LINE: u8 = 100;
+    /// Paula plays out the word it has: four sample periods at most.
+    const PLAY_OUT_FRAMES: usize = 20;
+    for channel in Channel::ALL {
+        let program = start_looping_sample(Program::new(), channel, LOUD)
+            .wait_for_line(STOP_LINE)
+            .move_word_to_absolute(channel.dma_bit(), register::DMA_CONTROL)
+            .branch_to_self();
+        let mut machine = running_with_sample(&program, &[0x40; SAMPLE_LENGTH], &[])?;
+        let before = render_frames(&mut machine, frame_of_line(STOP_LINE.into()));
+        render_frames(&mut machine, PLAY_OUT_FRAMES);
+        let after = render_frames(&mut machine, 100);
+        let heard = |frame: &StereoFrame| i32::from(frame.left) + i32::from(frame.right);
+        assert_eq!(before.last().map(heard), Some(8192), "{channel:?}");
+        assert!(after.iter().all(|frame| *frame == SILENCE), "{channel:?}");
+    }
     Ok(())
 }
